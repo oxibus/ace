@@ -1064,3 +1064,47 @@ fn a_deferred_block_that_completes_advances_the_counter() {
 }
 
 // endregion: A deferred transfer step commits its counter only when it succeeds
+
+// region: ClearDiagnosticInformation may answer response-pending
+
+struct SlowClear;
+
+impl ServerHandler for SlowClear {
+    type Error = BuiltinNrc;
+
+    fn read_did(&self, _did: u16, _buf: &mut [u8]) -> Result<usize, Self::Error> {
+        Err(BuiltinNrc::RequestOutOfRange)
+    }
+
+    fn write_did(&mut self, _did: u16, _data: &[u8]) -> Result<(), Self::Error> {
+        Err(BuiltinNrc::RequestOutOfRange)
+    }
+
+    fn ecu_reset(&mut self, _reset_type: u8) -> Result<(), Self::Error> {
+        Ok(())
+    }
+
+    fn clear_dtc(
+        &mut self,
+        _group_of_dtc: [u8; 3],
+        _memory_selection: Option<u8>,
+    ) -> Result<(), Self::Error> {
+        Err(BuiltinNrc::ResponsePending)
+    }
+}
+
+#[test]
+fn clear_dtc_can_answer_response_pending_and_finish_later() {
+    let mut s = server(SlowClear, &[0x14]);
+
+    expect_nrc(exchange(&mut s, &[0x14, 0xFF, 0xFF, 0xFF]), 0x14, 0x78);
+    assert!(s.has_pending_request());
+
+    s.complete_pending(&[], Instant::ZERO).expect("completed");
+    let mut sent: Vec<(NodeAddress, Vec<u8, MAX_FRAME>), MAX_OUTBOX> = Vec::new();
+    s.drain_outbox(&mut sent).expect("drained");
+    assert_eq!(sent[0].1.as_slice(), &[0x54]);
+    assert!(!s.has_pending_request());
+}
+
+// endregion: ClearDiagnosticInformation may answer response-pending

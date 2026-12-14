@@ -182,6 +182,10 @@ pub trait ServerHandler {
     ///
     /// `group_of_dtc` is the raw 3-byte group. `0xFFFFFF` means all DTCs. Return
     /// `request_out_of_range` (NRC 0x31) for a group this ECU does not support.
+    ///
+    /// Clearing can take long. Return `response_pending` (NRC 0x78) to accept the request and
+    /// finish later: the server sends the 0x78 and the application then calls
+    /// `UdsServer::complete_pending` (positive response `0x54`) or `UdsServer::fail_pending`.
     fn clear_dtc(
         &mut self,
         _group_of_dtc: [u8; 3],
