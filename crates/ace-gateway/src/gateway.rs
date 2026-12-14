@@ -475,34 +475,56 @@ where
         Ok(())
     }
 
+    /// Ticks every connection and returns the first error it met, if any.
+    ///
+    /// One failing connection or action does not stop the others from being ticked, because a
+    /// stuck connection would otherwise starve every one after it of timers and actions.
     pub fn tick(&mut self, now: Instant) -> Result<(), GatewayError> {
+        let mut first_error: Option<GatewayError> = None;
         let mut idx = 0;
 
         while idx < self.connections.len() {
             let before = self.connections.len();
 
-            self.connections[idx]
-                .state
-                .tick(now)
-                .map_err(GatewayError::Doip)?;
-
-            let actions: Vec<ConnectionAction<UDS_MAX_FRAME>, MAX_CONNECTION_ACTIONS> =
-                Vec::from_iter_checked(self.connections[idx].state.drain_actions())
-                    .map_err(|_| GatewayError::ActionBufferOverflow)?;
-
-            let tester_addr = self.connections[idx]
-                .tester_address
-                .map(|a| NodeAddress(a as u32))
-                .unwrap_or(NodeAddress(0));
-
-            for action in actions {
-                self.handle_connection_action(idx, &tester_addr, action)?;
+            if let Err(error) = self.tick_connection(idx, now, &mut first_error) {
+                first_error.get_or_insert(error);
             }
 
             // A Close removes slot `idx`, and the next connection moves into it. Advance
             // only when nothing was removed, so that connection is ticked too.
             if self.connections.len() == before {
                 idx += 1;
+            }
+        }
+
+        first_error.map_or(Ok(()), Err)
+    }
+
+    /// Ticks one connection, then runs its actions. A failing action is recorded in
+    /// `first_error` and the remaining actions still run.
+    fn tick_connection(
+        &mut self,
+        idx: usize,
+        now: Instant,
+        first_error: &mut Option<GatewayError>,
+    ) -> Result<(), GatewayError> {
+        self.connections[idx]
+            .state
+            .tick(now)
+            .map_err(GatewayError::Doip)?;
+
+        let actions: Vec<ConnectionAction<UDS_MAX_FRAME>, MAX_CONNECTION_ACTIONS> =
+            Vec::from_iter_checked(self.connections[idx].state.drain_actions())
+                .map_err(|_| GatewayError::ActionBufferOverflow)?;
+
+        let tester_addr = self.connections[idx]
+            .tester_address
+            .map(|a| NodeAddress(a as u32))
+            .unwrap_or(NodeAddress(0));
+
+        for action in actions {
+            if let Err(error) = self.handle_connection_action(idx, &tester_addr, action) {
+                first_error.get_or_insert(error);
             }
         }
 
