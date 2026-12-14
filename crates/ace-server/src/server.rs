@@ -329,6 +329,12 @@ pub struct UdsServer<
     /// a session change, an ECU reset or an S3 timeout clears it.
     transfer: Option<u8>,
 
+    /// The reset type of an accepted EcuReset (0x11) that the application has not yet performed.
+    ///
+    /// Set after the hook accepts and the positive response is queued. Read with
+    /// [`Self::take_pending_reset`], which the application calls after it drains the outbox.
+    pending_reset: Option<u8>,
+
     /// The request this server has answered with `0x78` and not yet finished.
     ///
     /// ISO 14229-1 makes the final response mandatory once `0x78` has been sent, so this is
@@ -399,6 +405,7 @@ where
             security: SecurityState::new(),
             periodic: PeriodicState::new(),
             transfer: None,
+            pending_reset: None,
             pending: None,
             inbound: AddressMode::Physical,
             outbox: Vec::new(),
@@ -685,6 +692,23 @@ where
         }
 
         self.nrc_raw_unconditional(&dst, sid, H::Error::response_pending().into(), now)
+    }
+
+    /// Takes the reset the server accepted, if any.
+    ///
+    /// EcuReset (0x11) is two-phase because the server is sans-IO. The `ecu_reset` hook only
+    /// accepts or refuses. When it accepts, the server queues the positive response (unless the
+    /// request suppressed it) and records the reset type here. The application must:
+    ///
+    /// 1. call [`Self::drain_outbox`] and send the frames,
+    /// 2. call this method, and
+    /// 3. reset the device if it returns `Some(reset_type)`.
+    ///
+    /// Resetting before step 1 loses the positive response. The reset type is the sub-function
+    /// without the suppress bit. A second accepted reset replaces an earlier one that was not
+    /// taken. The request carries no powerDownTime, so none is returned.
+    pub fn take_pending_reset(&mut self) -> Option<u8> {
+        self.pending_reset.take()
     }
 
     /// Drains pending outbound frames into `out`.
@@ -1121,6 +1145,7 @@ where
         if !suppressed {
             self.pos(src, 0x11, &[reset_type], now)?;
         }
+        self.pending_reset = Some(reset_type);
 
         // A reset returns the server to its power-on diagnostic state. Previously it
         // reset nothing: the session, the unlocked security level and any pending seed all

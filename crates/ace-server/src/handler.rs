@@ -44,15 +44,21 @@ pub trait ServerHandler {
     /// Called for `WriteDataByIdentifier` (0x2E).
     fn write_did(&mut self, did: u16, data: &[u8]) -> Result<(), Self::Error>;
 
-    /// Executes an ECU Reset.
+    /// Accepts or refuses an ECU Reset.
     ///
     /// Called for `EcuReset` (0x11). Reset Types: 0x01 Hard Reset, 0x02 KeyOffOnReset, 0x03
-    /// SoftReset. The server sends the positive response after this hook accepts the reset. A
-    /// refused reset is sent as the NRC the hook returns.
+    /// SoftReset. A refused reset is sent as the NRC the hook returns.
     ///
-    /// The hook must not reset the device before it returns. The server is sans-IO: it only
-    /// queues the positive response in the outbox, and nothing has been sent when this hook runs.
-    /// Record the request here, and reset after the application has drained the outbox.
+    /// The hook must not reset the device. The server is sans-IO: when this hook runs nothing has
+    /// been sent, and the positive response is only queued in the outbox afterwards. The sequence
+    /// is:
+    ///
+    /// 1. This hook validates the request and returns `Ok(())` or an NRC.
+    /// 2. On `Ok`, the server queues the positive response (unless suppressed) and records the
+    ///    reset type.
+    /// 3. The application drains the outbox and sends the frames.
+    /// 4. The application calls `UdsServer::take_pending_reset` and resets the device if it
+    ///    returns `Some`.
     fn ecu_reset(&mut self, reset_type: u8) -> Result<(), Self::Error>;
 
     // endregion: Required Hooks

@@ -914,3 +914,60 @@ fn a_hook_length_past_its_buffer_is_answered_with_0x14_and_does_not_panic() {
 }
 
 // endregion: A hook that reports more bytes than its buffer holds
+
+// region: Two-phase ECU reset
+
+/// Accepts or refuses resets, and counts how often the hook ran.
+struct ResetHook {
+    refuse: bool,
+}
+
+impl ServerHandler for ResetHook {
+    type Error = BuiltinNrc;
+
+    fn read_did(&self, _did: u16, _buf: &mut [u8]) -> Result<usize, Self::Error> {
+        Err(BuiltinNrc::RequestOutOfRange)
+    }
+
+    fn write_did(&mut self, _did: u16, _data: &[u8]) -> Result<(), Self::Error> {
+        Err(BuiltinNrc::RequestOutOfRange)
+    }
+
+    fn ecu_reset(&mut self, _reset_type: u8) -> Result<(), Self::Error> {
+        if self.refuse {
+            Err(BuiltinNrc::ConditionsNotCorrect)
+        } else {
+            Ok(())
+        }
+    }
+}
+
+#[test]
+fn an_accepted_reset_is_queued_and_handed_to_the_app_after_the_reply() {
+    let mut s = server(ResetHook { refuse: false }, &[0x11]);
+    assert_eq!(s.take_pending_reset(), None, "nothing before a request");
+
+    let r = exchange(&mut s, &[0x11, 0x03]).expect("positive response");
+    assert_eq!(r.as_slice(), &[0x51, 0x03]);
+
+    assert_eq!(s.take_pending_reset(), Some(0x03));
+    assert_eq!(s.take_pending_reset(), None, "taken once");
+}
+
+#[test]
+fn a_suppressed_reset_sends_nothing_but_is_still_recorded() {
+    let mut s = server(ResetHook { refuse: false }, &[0x11]);
+
+    assert!(exchange(&mut s, &[0x11, 0x81]).is_none());
+    assert_eq!(s.take_pending_reset(), Some(0x01), "suppress bit removed");
+}
+
+#[test]
+fn a_refused_reset_records_nothing() {
+    let mut s = server(ResetHook { refuse: true }, &[0x11]);
+
+    expect_nrc(exchange(&mut s, &[0x11, 0x01]), 0x11, 0x22);
+    assert_eq!(s.take_pending_reset(), None);
+}
+
+// endregion: Two-phase ECU reset
