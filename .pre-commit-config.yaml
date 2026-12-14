@@ -1,0 +1,35 @@
+# Local hooks run the same commands as CI, so a local pass means a CI pass.
+# pre-commit.ci has no Rust toolchain, so it skips the two cargo hooks in `ci.skip`.
+repos:
+  - repo: https://github.com/pre-commit/pre-commit-hooks
+    rev: v6.0.0
+    hooks:
+      - id: trailing-whitespace
+      - id: end-of-file-fixer
+        # shortcut: rustfmt rejects an empty file, and this hook empties a file that holds one
+        # newline. These two placeholder test files are excluded. Give them content or remove
+        # them to drop this exclude.
+        exclude: ^crates/ace-(doip|uds)/tests/fixtures\.rs$
+      - id: check-yaml
+      - id: check-toml
+      - id: check-merge-conflict
+
+  - repo: local
+    hooks:
+      - id: cargo-fmt
+        name: cargo fmt
+        entry: cargo fmt --all -- --check
+        language: system
+        types: [rust]
+        pass_filenames: false
+
+      - id: cargo-clippy
+        name: cargo clippy
+        entry: cargo clippy --workspace --all-targets -- -D warnings
+        language: system
+        types: [rust]
+        pass_filenames: false
+
+ci:
+  skip: [cargo-fmt, cargo-clippy]
+  autofix_prs: false
