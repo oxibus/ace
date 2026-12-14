@@ -46,6 +46,8 @@ struct Handler {
     dtc_stored: bool,
     /// When set, ControlDTCSetting is refused with conditionsNotCorrect.
     refuse_dtc_setting: bool,
+    /// When set, ControlDTCSetting is accepted and answered with response-pending (0x78).
+    defer_dtc_setting: bool,
     seen: Seen,
 }
 
@@ -113,6 +115,9 @@ impl ServerHandler for Handler {
     ) -> Result<(), Self::Error> {
         if self.refuse_dtc_setting {
             return Err(BuiltinNrc::ConditionsNotCorrect);
+        }
+        if self.defer_dtc_setting {
+            return Err(BuiltinNrc::ResponsePending);
         }
         let mut record = Vec::new();
         record.extend_from_slice(option_record).expect("fits");
@@ -594,3 +599,47 @@ fn a_functional_out_of_range_clear_is_silent() {
 }
 
 // endregion: Functional addressing
+
+// region: A deferred ControlDTCSetting changes the setting only when it succeeds
+
+fn deferring_server() -> TestServer {
+    server_with(Handler {
+        defer_dtc_setting: true,
+        ..Handler::default()
+    })
+}
+
+fn drained(s: &mut TestServer) -> std::vec::Vec<u8> {
+    let mut sent: Vec<(NodeAddress, Vec<u8, MAX_FRAME>), MAX_OUTBOX> = Vec::new();
+    s.drain_outbox(&mut sent).expect("drained");
+    sent.into_iter().next().expect("one frame").1.to_vec()
+}
+
+#[test]
+fn a_deferred_setting_change_applies_when_it_completes() {
+    let mut s = deferring_server();
+
+    expect_nrc(exchange(&mut s, &[0x85, 0x02]), 0x85, 0x78);
+    assert!(
+        s.dtc_setting_enabled(),
+        "nothing changes while it is pending"
+    );
+
+    s.complete_pending(&[0x02], Instant::ZERO)
+        .expect("completed");
+    assert_eq!(drained(&mut s), vec![0xC5, 0x02]);
+    assert!(!s.dtc_setting_enabled(), "off once the request completes");
+}
+
+#[test]
+fn a_deferred_setting_change_that_fails_changes_nothing() {
+    let mut s = deferring_server();
+
+    expect_nrc(exchange(&mut s, &[0x85, 0x02]), 0x85, 0x78);
+    s.fail_pending(BuiltinNrc::ConditionsNotCorrect, Instant::ZERO)
+        .expect("failure sent");
+    assert_eq!(drained(&mut s), vec![0x7F, 0x85, 0x22]);
+    assert!(s.dtc_setting_enabled(), "the failed request left it on");
+}
+
+// endregion: A deferred ControlDTCSetting changes the setting only when it succeeds

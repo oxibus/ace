@@ -224,6 +224,11 @@ pub trait ServerHandler {
     /// The default accepts every setting, because the state is kept by the server and many
     /// ECUs need nothing else. Override it to refuse, for example with
     /// `conditions_not_correct` (NRC 0x22).
+    ///
+    /// Return `response_pending` (NRC 0x78) to accept the request and finish later. The server
+    /// sends the 0x78 and leaves the setting as it is. The application then calls
+    /// `UdsServer::complete_pending`, which applies the change and sends the positive response,
+    /// or `UdsServer::fail_pending`, which leaves the setting unchanged.
     fn control_dtc_setting(
         &mut self,
         _setting_type: u8,

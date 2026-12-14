@@ -72,10 +72,20 @@ struct PendingRequest {
     /// When another `0x78` is due if the work has still not finished.
     deadline: Instant,
 
-    /// The transfer state to commit if this request completes successfully, set by a transfer
-    /// step the handler answered with `0x78`. `None` for every other request. A failure leaves
-    /// the transfer state as it was.
-    transfer_after: Option<Option<u8>>,
+    /// The state change to commit if this request completes successfully, set by a step the
+    /// handler answered with `0x78`. `None` for requests that change no state. A failure leaves
+    /// the state as it was.
+    on_success: Option<PendingEffect>,
+}
+
+/// A state change that waits for a deferred request to finish.
+#[derive(Debug, Clone, Copy)]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
+enum PendingEffect {
+    /// The transfer block counter to move to (`None` closes the transfer).
+    Transfer(Option<u8>),
+    /// The DTC setting state to move to.
+    DtcSetting(bool),
 }
 
 // endregion: PendingRequest
@@ -955,7 +965,12 @@ where
         let nrc_byte: u8 = error.into();
         let pending: u8 = H::Error::response_pending().into();
         if nrc_byte == pending {
-            return self.begin_pending(dst, request_sid, Some(counter_after), now);
+            return self.begin_pending(
+                dst,
+                request_sid,
+                Some(PendingEffect::Transfer(counter_after)),
+                now,
+            );
         }
         self.nrc_raw(dst, request_sid, nrc_byte, now)
     }
@@ -992,14 +1007,14 @@ where
         &mut self,
         dst: &NodeAddress,
         request_sid: u8,
-        transfer_after: Option<Option<u8>>,
+        on_success: Option<PendingEffect>,
         now: Instant,
     ) -> Result<(), ServerError<H::Error>> {
         self.pending = Some(PendingRequest {
             dst: dst.clone(),
             sid: request_sid,
             deadline: now + self.p2_extended(),
-            transfer_after,
+            on_success,
         });
 
         // Sent unconditionally. ISO 14229-1: once this NRC is used the server shall always
@@ -1030,8 +1045,10 @@ where
             return Err(ServerError::NoPendingRequest);
         };
 
-        if let Some(counter) = pending.transfer_after {
-            self.transfer = counter;
+        match pending.on_success {
+            Some(PendingEffect::Transfer(counter)) => self.transfer = counter,
+            Some(PendingEffect::DtcSetting(on)) => self.session.dtc_setting_on = on,
+            None => {}
         }
 
         self.pos(&pending.dst, pending.sid, payload, now)
@@ -1833,14 +1850,28 @@ where
             return self.nrc(src, 0x85, H::Error::sub_function_not_supported(), now);
         }
 
-        self.handler
-            .control_dtc_setting(setting_type, option_record)
-            .map_err(ServerError::Handler)?;
+        let new_state = match setting_type {
+            0x01 => Some(true),
+            0x02 => Some(false),
+            _ => None,
+        };
 
-        match setting_type {
-            0x01 => self.session.dtc_setting_on = true,
-            0x02 => self.session.dtc_setting_on = false,
-            _ => {}
+        // A `0x78` from the hook accepts the request and finishes it later. The setting changes
+        // only when `complete_pending` runs, so a request that then fails changes nothing.
+        if let Err(error) = self
+            .handler
+            .control_dtc_setting(setting_type, option_record)
+        {
+            let nrc_byte: u8 = error.into();
+            if nrc_byte == H::Error::response_pending().into() {
+                let effect = new_state.map(PendingEffect::DtcSetting);
+                return self.begin_pending(src, 0x85, effect, now);
+            }
+            return self.nrc_raw(src, 0x85, nrc_byte, now);
+        }
+
+        if let Some(on) = new_state {
+            self.session.dtc_setting_on = on;
         }
 
         if suppressed {
