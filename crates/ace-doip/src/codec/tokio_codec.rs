@@ -9,7 +9,6 @@ use crate::{
 };
 
 #[derive(Debug, derive_more::Display, derive_more::From)]
-#[cfg_attr(feature = "defmt", derive(defmt::Format))]
 pub enum DoipCodecError {
     #[display("I/O error: {_0}")]
     #[from]
@@ -21,7 +20,6 @@ pub enum DoipCodecError {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, PartialOrd)]
-#[cfg_attr(feature = "defmt", derive(defmt::Format))]
 pub struct DoipFrameDecoder {
     pub limits: FrameLimits,
 }

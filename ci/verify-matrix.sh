@@ -26,3 +26,21 @@ for crate in \
  do
     cargo build -p "$crate" --no-default-features --target "$TARGET" -j "$JOBS"
 done
+
+# Each crate on its own, on the embedded target, with the optional features that
+# must stay no_std-clean: `alloc` (heap-backed storage, no `std`), `defmt`
+# (logging derives) and both together. Building one package at a time stops
+# feature unification across the workspace from hiding a defect in a single crate.
+# ace-sim has no `defmt` feature, and ace-gateway has no `std` feature.
+for crate in \
+    ace-core ace-proto ace-uds ace-can ace-doip ace-server ace-client ace-gateway ace-sim
+ do
+    cargo build -p "$crate" --no-default-features --features alloc --target "$TARGET" -j "$JOBS"
+done
+
+for crate in \
+    ace-core ace-proto ace-uds ace-can ace-doip ace-server ace-client ace-gateway
+ do
+    cargo build -p "$crate" --no-default-features --features defmt --target "$TARGET" -j "$JOBS"
+    cargo build -p "$crate" --no-default-features --features alloc,defmt --target "$TARGET" -j "$JOBS"
+done
