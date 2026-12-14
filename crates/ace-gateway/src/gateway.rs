@@ -476,7 +476,11 @@ where
     }
 
     pub fn tick(&mut self, now: Instant) -> Result<(), GatewayError> {
-        for idx in 0..self.connections.len() {
+        let mut idx = 0;
+
+        while idx < self.connections.len() {
+            let before = self.connections.len();
+
             self.connections[idx]
                 .state
                 .tick(now)
@@ -493,6 +497,12 @@ where
 
             for action in actions {
                 self.handle_connection_action(idx, &tester_addr, action)?;
+            }
+
+            // A Close removes slot `idx`, and the next connection moves into it. Advance
+            // only when nothing was removed, so that connection is ticked too.
+            if self.connections.len() == before {
+                idx += 1;
             }
         }
 
