@@ -131,6 +131,10 @@ pub struct DoipConnectionConfig {
 
     /// DoIP Protocol version to use for all outbound frames.
     pub protocol_version: ProtocolVersion,
+
+    /// How long to wait for a RoutingActivationResponse before the connection fails with a
+    /// `ConnectionTimeout` event. Defaults to 2 s.
+    pub activation_timeout: Duration,
 }
 
 impl DoipConnectionConfig {
@@ -143,6 +147,7 @@ impl DoipConnectionConfig {
             default_p2_star: Duration::from_millis(5_000),
             timing_tolerance: Duration::from_millis(50),
             protocol_version: ProtocolVersion::Iso13400_2012,
+            activation_timeout: Duration::from_millis(2_000),
         }
     }
 
@@ -158,6 +163,11 @@ impl DoipConnectionConfig {
 
     pub fn with_timing_tolerance(mut self, tolerance: Duration) -> Self {
         self.timing_tolerance = tolerance;
+        self
+    }
+
+    pub fn with_activation_timeout(mut self, timeout: Duration) -> Self {
+        self.activation_timeout = timeout;
         self
     }
 }
@@ -176,11 +186,6 @@ pub enum DoipConnectionPhase {
 }
 
 // endregion: DoipConnectionPhase
-
-/// How long a connection waits for a RoutingActivationResponse before it fails.
-/// shortcut: fixed at 2 s and not configurable, move it into DoipConnectionConfig when a
-/// caller needs another window.
-const ROUTING_ACTIVATION_TIMEOUT: Duration = Duration::from_millis(2_000);
 
 // region: TargetState
 
@@ -445,7 +450,7 @@ impl<
 
     pub fn on_connected(&mut self, now: Instant) -> Result<(), DoipTesterError> {
         self.phase = DoipConnectionPhase::ActivationPending;
-        self.activation_deadline = Some(now + ROUTING_ACTIVATION_TIMEOUT);
+        self.activation_deadline = Some(now + self.config.activation_timeout);
         self.send_routing_activation()
     }
 

@@ -112,3 +112,20 @@ fn answered_activation_is_not_timed_out() {
         "an activated connection must not time out"
     );
 }
+
+#[test]
+fn the_activation_window_follows_the_config() {
+    use ace_core::clock::Duration;
+
+    let config = DoipConnectionConfig::new(GATEWAY_ADDRESS)
+        .with_activation_timeout(Duration::from_millis(10_000));
+    let mut conn: Connection = DoipConnection::new(TESTER_ADDRESS, config);
+    conn.on_connected(Instant::ZERO).expect("connect");
+
+    // Past the 2 s default, inside the configured 10 s.
+    conn.tick(Instant::from_micros(5_000_000)).expect("tick");
+    assert_eq!(*conn.phase(), DoipConnectionPhase::ActivationPending);
+
+    conn.tick(Instant::from_micros(11_000_000)).expect("tick");
+    assert_eq!(*conn.phase(), DoipConnectionPhase::Failed);
+}
