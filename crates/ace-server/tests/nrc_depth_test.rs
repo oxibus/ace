@@ -38,6 +38,8 @@ struct Log {
     /// The block sequence counter of each accepted TransferData.
     blocks: std::vec::Vec<u8>,
     exits: u32,
+    /// The DID of each InputOutputControl that reached the handler.
+    io_controls: std::vec::Vec<u16>,
 }
 
 struct Handler {
@@ -73,11 +75,12 @@ impl ServerHandler for Handler {
 
     fn io_control(
         &mut self,
-        _did: u16,
+        did: u16,
         _parameter: u8,
         _control_state: &[u8],
         buf: &mut [u8],
     ) -> Result<usize, Self::Error> {
+        self.log.borrow_mut().io_controls.push(did);
         buf[0] = 0xCC;
         Ok(1)
     }
@@ -139,7 +142,7 @@ type TestServer = UdsServer<
     MAX_OUTBOX,
     2,
     16,
-    2,
+    6,
     2,
     5_000,
     50,
@@ -177,8 +180,16 @@ fn server(secure_tester_present: bool) -> (TestServer, Rc<RefCell<Log>>) {
         .with_service(ServiceConfig::new(0x37, &[0x01, 0x02]))
         .with_service(ServiceConfig::new(0x38, &[0x01, 0x02]))
         .with_service(tester_present)
-        .with_did(DidConfig::read_only(0xF190, &[0x01, 0x02]))
-        .with_did(DidConfig::read_only(0xF290, &[0x01]))
+        .with_did(DidConfig::read_write(0xF190, &[0x01, 0x02], &[0x01, 0x02]))
+        .with_did(DidConfig::read_write(0xF191, &[0x01, 0x02], &[0x01, 0x02]).secured(LEVEL))
+        .with_did(DidConfig::read_write(0xF192, &[0x01], &[0x02]))
+        .with_did(DidConfig::read_only(0xF290, &[0x01]).periodic(Duration::from_millis(50)))
+        .with_did(DidConfig::read_only(0xF292, &[0x01]))
+        .with_did(
+            DidConfig::read_only(0xF293, &[0x01])
+                .periodic(Duration::from_millis(50))
+                .secured(LEVEL),
+        )
         .with_security_level(SecurityLevelConfig {
             level: LEVEL,
             max_attempts: 3,
@@ -330,6 +341,40 @@ fn io_control_echoes_the_control_parameter() {
     );
 }
 
+/// Issue #12. An IO control on a DID that is not configured is requestOutOfRange, and the handler is
+/// not called.
+#[test]
+fn io_control_refuses_an_unknown_did() {
+    let (mut s, log) = server(false);
+    assert_nrc(&one(&mut s, &[0x2F, 0xF1, 0xFF, 0x03, 0x01]), 0x2F, 0x31);
+    assert!(log.borrow().io_controls.is_empty());
+}
+
+/// Issue #12. An IO control on a DID the session cannot write is requestOutOfRange. DidConfig has no
+/// IO-control flag, so this reuses writable_in, as WriteDataByIdentifier does.
+#[test]
+fn io_control_refuses_a_did_not_writable_in_the_session() {
+    let (mut s, log) = server(false);
+    assert_nrc(&one(&mut s, &[0x2F, 0xF1, 0x92, 0x03, 0x01]), 0x2F, 0x31);
+    assert!(log.borrow().io_controls.is_empty());
+}
+
+/// Issue #12. An IO control on a secured DID is securityAccessDenied until the level is unlocked.
+#[test]
+fn io_control_refuses_a_secured_did_until_unlocked() {
+    let (mut s, log) = server(false);
+    assert_nrc(&one(&mut s, &[0x2F, 0xF1, 0x91, 0x03, 0x01]), 0x2F, 0x33);
+    assert!(log.borrow().io_controls.is_empty());
+
+    one(&mut s, &[0x27, 0x01]);
+    assert_eq!(one(&mut s, &[0x27, 0x02, 0x00]), [0x67, 0x02]);
+    assert_eq!(
+        one(&mut s, &[0x2F, 0xF1, 0x91, 0x03, 0x01]),
+        [0x6F, 0xF1, 0x91, 0x03, 0xCC]
+    );
+    assert_eq!(log.borrow().io_controls, vec![0xF191]);
+}
+
 /// Rank 9. ISO 14229-1 report types 0x0F to 0x13 have no codec variant. They are refused as
 /// subFunctionNotSupported, not as an incorrect length. A known report type with its parameter
 /// missing is still a length error.
@@ -378,6 +423,26 @@ fn a_refused_periodic_request_subscribes_to_nothing() {
         drain(&mut s).is_empty(),
         "no periodic data for the refused request"
     );
+}
+
+/// Issue #12. A DID that is not configured as periodic cannot be scheduled, even when the session
+/// can read it. The request is refused with requestOutOfRange.
+#[test]
+fn periodic_refuses_a_did_not_configured_as_periodic() {
+    let (mut s, _) = server(false);
+    assert_nrc(&one(&mut s, &[0x2A, 0x01, 0x92]), 0x2A, 0x31);
+}
+
+/// Issue #12. A periodic DID with a security level is securityAccessDenied until the level is
+/// unlocked. Once unlocked, the same request is accepted.
+#[test]
+fn periodic_refuses_a_secured_did_until_unlocked() {
+    let (mut s, _) = server(false);
+    assert_nrc(&one(&mut s, &[0x2A, 0x01, 0x93]), 0x2A, 0x33);
+
+    one(&mut s, &[0x27, 0x01]);
+    assert_eq!(one(&mut s, &[0x27, 0x02, 0x00]), [0x67, 0x02]);
+    assert_eq!(one(&mut s, &[0x2A, 0x01, 0x93]), [0x6A, 0x01]);
 }
 
 // endregion: 0x2A ReadDataByPeriodicIdentifier

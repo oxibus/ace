@@ -1461,8 +1461,15 @@ where
                 // therefore leaves no subscription behind.
                 for &id in periodic_ids {
                     let did = 0xF200u16 | id as u16;
-                    if !self.config.did_readable(did, self.session.session_type) {
+                    let config = self.config.find_did(did);
+                    let periodic = config.is_some_and(|d| d.periodic);
+                    let required_sec = config.map(|d| d.security_level).unwrap_or(0);
+
+                    if !periodic || !self.config.did_readable(did, self.session.session_type) {
                         return self.nrc(src, 0x2A, H::Error::request_out_of_range(), now);
+                    }
+                    if let Err(nrc) = self.guard_security(required_sec) {
+                        return self.nrc_raw(src, 0x2A, nrc, now);
                     }
                 }
 
@@ -1781,6 +1788,21 @@ where
         let did = u16::from_be_bytes([payload[0], payload[1]]);
         let control_param = payload[2];
         let control_state = payload.get(3..).unwrap_or(&[]);
+
+        // shortcut: DidConfig has no IO-control flag, so the session check reuses writable_in as
+        // WriteDataByIdentifier does. Add an IO-control list when a DID must be writable but not
+        // IO-controllable, or the reverse.
+        if !self.config.did_writable(did, self.session.session_type) {
+            return self.nrc(src, 0x2F, H::Error::request_out_of_range(), now);
+        }
+        let required_sec = self
+            .config
+            .find_did(did)
+            .map(|d| d.security_level)
+            .unwrap_or(0);
+        if let Err(nrc) = self.guard_security(required_sec) {
+            return self.nrc_raw(src, 0x2F, nrc, now);
+        }
 
         let mut buf = [0u8; MAX_FRAME];
         let len = self
