@@ -95,3 +95,63 @@ proptest! {
         }
     }
 }
+
+#[test]
+fn a_first_frame_larger_than_the_buffer_gets_an_overflow_flow_control() {
+    let mut r: Reassembler<32> = reassembler();
+
+    // First frame declares 100 bytes, which does not fit the 32-byte buffer.
+    assert_eq!(
+        r.feed(&[0x10, 0x64, 1, 2, 3, 4, 5, 6]),
+        Ok(ReassembleResult::FlowControl {
+            frame: [0x32, 0x00, 0x00],
+            len: 3
+        })
+    );
+
+    // No session was opened.
+    assert_eq!(
+        r.feed(&[0x21, 7, 8, 9, 10, 11, 12, 13]),
+        Err(IsoTpError::UnexpectedConsecutiveFrame)
+    );
+}
+
+#[test]
+fn an_overflowing_first_frame_drops_the_session_in_progress() {
+    let mut r: Reassembler<32> = reassembler();
+    assert!(matches!(
+        r.feed(&[0x10, 0x14, 1, 2, 3, 4, 5, 6]),
+        Ok(ReassembleResult::FlowControl { .. })
+    ));
+
+    assert!(matches!(
+        r.feed(&[0x10, 0x64, 1, 2, 3, 4, 5, 6]),
+        Ok(ReassembleResult::FlowControl {
+            frame: [0x32, 0, 0],
+            ..
+        })
+    ));
+    assert_eq!(
+        r.feed(&[0x21, 7, 8, 9, 10, 11, 12, 13]),
+        Err(IsoTpError::UnexpectedConsecutiveFrame)
+    );
+}
+
+#[test]
+fn a_first_frame_whose_length_fits_a_single_frame_is_rejected() {
+    let mut r: Reassembler<32> = reassembler();
+
+    // 7 bytes fit a classic single frame (one PCI byte), so a first frame must not announce them.
+    assert_eq!(
+        r.feed(&[0x10, 0x07, 1, 2, 3, 4, 5, 6]),
+        Err(IsoTpError::InvalidLength)
+    );
+    // 8 bytes do not fit, so this is a valid first frame.
+    assert!(matches!(
+        r.feed(&[0x10, 0x08, 1, 2, 3, 4, 5, 6]),
+        Ok(ReassembleResult::FlowControl {
+            frame: [0x30, ..],
+            ..
+        })
+    ));
+}

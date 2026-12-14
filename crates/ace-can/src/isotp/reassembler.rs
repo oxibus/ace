@@ -64,6 +64,9 @@ pub enum ReassembleResult {
     Complete { len: usize },
     /// First frame received - caller must send this FC on the wire.
     ///
+    /// The status is overflow (0x32) when the message is larger than the buffer. The
+    /// reassembler is then idle and the sender is expected to abort.
+    ///
     /// Contains raw PCI bytes only (3 bytes, no address prefix).
     /// For extended/mixed addressing the caller prepends N_TA or N_AE
     /// before putting the frame on the wire.
@@ -172,8 +175,35 @@ impl<const MAX_FRAME: usize> Reassembler<MAX_FRAME> {
                 if total == 0 {
                     return Err(IsoTpError::InvalidLength);
                 }
+                // A first frame announces a message that does not fit in one frame. One that
+                // fits in a single frame is malformed (ISO 15765-2). The frame has the same
+                // length as the single frame it would have been: one PCI byte, or two above
+                // 8 bytes (CAN FD).
+                let single_frame_capacity = match pci_bytes.len() {
+                    n if n <= 8 => n - 1,
+                    n => n - 2,
+                };
+                if total <= single_frame_capacity {
+                    self.state = ReassemblerState::Idle;
+                    return Err(IsoTpError::InvalidLength);
+                }
+
+                // A message larger than the buffer is refused on the wire with flow control
+                // status overflow (0x32), so the sender stops, and any session in progress is
+                // dropped.
                 if total > MAX_FRAME {
-                    return Err(IsoTpError::PayloadTooLarge);
+                    self.state = ReassemblerState::Idle;
+                    let mut fc_buf = [0u8; 3];
+                    PciFrame::FlowControl {
+                        status: FlowStatus::Overflow,
+                        block_size: 0,
+                        st_min: 0,
+                    }
+                    .encode_header(&mut fc_buf)?;
+                    return Ok(ReassembleResult::FlowControl {
+                        frame: fc_buf,
+                        len: 3,
+                    });
                 }
 
                 let was_active = matches!(self.state, ReassemblerState::Active { .. });
