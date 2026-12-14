@@ -676,6 +676,30 @@ fn a_truncated_or_trailing_request_is_refused_with_0x13_before_the_hook() {
 // region: The suppress bit
 
 #[test]
+fn a_zero_address_or_size_length_is_refused_with_0x31_before_the_hook() {
+    for request in [
+        // 0x35 RequestUpload: address length 0, then size length 0.
+        &[0x35, 0x00, 0x20, 0x00, 0x10][..],
+        &[0x35, 0x00, 0x02, 0x12, 0x34][..],
+        // 0x23 ReadMemoryByAddress.
+        &[0x23, 0x20, 0x00, 0x10][..],
+        &[0x23, 0x02, 0x12, 0x34][..],
+        // 0x3D WriteMemoryByAddress, with a data record.
+        &[0x3D, 0x20, 0x00, 0x10, 0xAA][..],
+        &[0x3D, 0x02, 0x12, 0x34, 0xAA][..],
+    ] {
+        let seen = Log::default();
+        let mut s = server(probe(&seen), &ALL_SERVICES);
+
+        expect_nrc(exchange(&mut s, request), request[0], 0x31);
+        assert!(
+            seen.borrow().is_empty(),
+            "{request:02x?} must not reach the hook"
+        );
+    }
+}
+
+#[test]
 fn a_suppressed_authentication_reaches_the_hook_and_sends_nothing() {
     let seen = Log::default();
     let mut s = server(probe(&seen), &ALL_SERVICES);

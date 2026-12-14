@@ -2015,6 +2015,12 @@ where
             }
         };
 
+        // A zero length nibble leaves the address or the size empty. ISO 14229-1 refuses that as
+        // requestOutOfRange, before the hook runs.
+        if request.memory_address.is_empty() || request.memory_size.is_empty() {
+            return self.nrc(src, 0x23, H::Error::request_out_of_range(), now);
+        }
+
         let mut buf = [0u8; MAX_FRAME];
         let len = self
             .handler
@@ -2183,6 +2189,12 @@ where
             }
         };
 
+        // A zero length nibble leaves the address or the size empty. ISO 14229-1 refuses that as
+        // requestOutOfRange, before the hook runs.
+        if request.memory_address.is_empty() || request.memory_size.is_empty() {
+            return self.nrc(src, 0x35, H::Error::request_out_of_range(), now);
+        }
+
         let mut buf = [0u8; MAX_FRAME];
         let len = self
             .handler
@@ -2223,6 +2235,12 @@ where
                 );
             }
         };
+
+        // A zero length nibble leaves the address or the size empty. ISO 14229-1 refuses that as
+        // requestOutOfRange, before the hook runs.
+        if request.memory_address.is_empty() || request.memory_size.is_empty() {
+            return self.nrc(src, 0x3D, H::Error::request_out_of_range(), now);
+        }
 
         self.handler
             .write_memory_by_address(
