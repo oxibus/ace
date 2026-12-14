@@ -110,6 +110,11 @@ pub trait ServerHandler {
     ///
     /// Called for `InputOutputControlByIdentifier` (0x2F).
     ///
+    /// Behaviour change: the server refuses the request with NRC 0x31 unless the DID is writable
+    /// in the active session (`ServerConfig::did_writable`). `DidConfig` has no separate
+    /// IO-control flag, so a DID that is readable but not writable now gets NRC 0x31 for 0x2F.
+    /// Mark the DID writable in the config to allow IO control on it.
+    ///
     /// Returns the number of bytes written into `buf`.
     fn io_control(
         &mut self,
