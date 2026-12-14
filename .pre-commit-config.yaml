@@ -23,9 +23,10 @@ repos:
         types: [rust]
         pass_filenames: false
 
+      # Same command as CI (`just ci-lint`), so lint relaxations live in one place: the justfile.
       - id: cargo-clippy
         name: cargo clippy
-        entry: cargo clippy --workspace --all-targets -- -D warnings
+        entry: just clippy
         language: system
         types: [rust]
         pass_filenames: false

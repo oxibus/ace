@@ -892,7 +892,7 @@ impl<
 /// `PENDING` and `PERIODIC_DIDS` scale linearly and are comparatively cheap.
 ///
 /// For the exact byte count of a given configuration (padding/alignment
-/// included), use [`UdsClient::FOOTPRINT_BYTES`] rather than computing the
+/// included), use `UdsClient::FOOTPRINT_BYTES` rather than computing the
 /// formula above by hand.
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
 pub struct DoipTester<
