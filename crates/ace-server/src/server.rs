@@ -120,13 +120,41 @@ impl SessionState {
 /// state could not track them all - ISO 14229-1 permits far more than 8. Because
 /// `ServerConfig::security_levels` is itself bounded by `MAX_SECURITY_LEVELS`, these
 /// can now always hold an entry for every level the consumer configured.
-#[derive(Debug, Clone)]
-#[cfg_attr(feature = "defmt", derive(defmt::Format))]
+#[derive(Clone)]
 struct SecurityState<const MAX_SEED: usize, const MAX_SECURITY_LEVELS: usize> {
     pending_seed: Vec<u8, MAX_SEED>,
     pending_level: u8,
     failed_attempts: Vec<(u8, u8), MAX_SECURITY_LEVELS>,
     lockout_until: Vec<(u8, Instant), MAX_SECURITY_LEVELS>,
+}
+
+// Written by hand, not derived, so a log line never carries the seed. A seed in a log lets
+// anyone who reads the log answer the challenge.
+impl<const MAX_SEED: usize, const MAX_SECURITY_LEVELS: usize> core::fmt::Debug
+    for SecurityState<MAX_SEED, MAX_SECURITY_LEVELS>
+{
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("SecurityState")
+            .field("pending_seed", &format_args!("<redacted>"))
+            .field("pending_level", &self.pending_level)
+            .field("failed_attempts", &self.failed_attempts)
+            .field("lockout_until", &self.lockout_until)
+            .finish()
+    }
+}
+
+#[cfg(feature = "defmt")]
+impl<const MAX_SEED: usize, const MAX_SECURITY_LEVELS: usize> defmt::Format
+    for SecurityState<MAX_SEED, MAX_SECURITY_LEVELS>
+{
+    fn format(&self, f: defmt::Formatter) {
+        defmt::write!(
+            f,
+            "SecurityState {{ pending_seed: <redacted>, pending_level: {}, locked_levels: {} }}",
+            self.pending_level,
+            self.lockout_until.len()
+        );
+    }
 }
 
 impl<const MAX_SEED: usize, const MAX_SECURITY_LEVELS: usize>
@@ -298,7 +326,6 @@ impl<const MAX_PERIODIC: usize> PeriodicState<MAX_PERIODIC> {
 /// All timing is driven by `tick` - no blocking, no hardware timers,
 /// no OS calls. Suitable for direct use as a `SimNode` in `ace-sim`.
 #[derive(Debug)]
-#[cfg_attr(feature = "defmt", derive(defmt::Format))]
 pub struct UdsServer<
     const MAX_FRAME: usize,
     const MAX_OUTBOX: usize,
@@ -355,6 +382,61 @@ pub struct UdsServer<
     /// `handle` call answers rather than falling silent.
     inbound: AddressMode,
     outbox: Vec<(NodeAddress, Vec<u8, MAX_FRAME>), MAX_OUTBOX>,
+}
+
+// Written by hand, not derived. The derive would need `H: Format` and `S: Format`, which every
+// application would then have to implement, and it would print the security state. This prints
+// the session and the transfer state only, and SecurityState redacts the seed.
+#[cfg(feature = "defmt")]
+impl<
+    const MAX_FRAME: usize,
+    const MAX_OUTBOX: usize,
+    const MAX_SESSIONS: usize,
+    const MAX_SERVICES: usize,
+    const MAX_DIDS: usize,
+    const MAX_SECURITY_LEVELS: usize,
+    const DEFAULT_S3: u64,
+    const DEFAULT_P2: u64,
+    const DEFAULT_P2_EXT: u64,
+    const DEFAULT_LOCKOUT: u64,
+    const DEFAULT_MAX_SECURITY_ATTEMPTS: u8,
+    const MAX_SEED: usize,
+    const MAX_PERIODIC: usize,
+    H,
+    S,
+> defmt::Format
+    for UdsServer<
+        MAX_FRAME,
+        MAX_OUTBOX,
+        MAX_SESSIONS,
+        MAX_SERVICES,
+        MAX_DIDS,
+        MAX_SECURITY_LEVELS,
+        DEFAULT_S3,
+        DEFAULT_P2,
+        DEFAULT_P2_EXT,
+        DEFAULT_LOCKOUT,
+        DEFAULT_MAX_SECURITY_ATTEMPTS,
+        MAX_SEED,
+        MAX_PERIODIC,
+        H,
+        S,
+    >
+where
+    H: ServerHandler,
+    S: SecurityProvider,
+{
+    fn format(&self, f: defmt::Formatter) {
+        defmt::write!(
+            f,
+            "UdsServer {{ address: {}, session: {}, security: {}, transfer: {}, pending: {} }}",
+            self.address,
+            self.session,
+            self.security,
+            self.transfer,
+            self.pending.is_some()
+        );
+    }
 }
 
 impl<
