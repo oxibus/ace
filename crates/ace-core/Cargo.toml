@@ -13,7 +13,7 @@ categories = ["development-tools", "network-programming", "automotive"]
 
 [features]
 default = []
-alloc = ["bytes"]
+alloc = ["bytes", "defmt?/alloc"]
 std = ["alloc", "bytes?/std"]
 defmt = ["dep:defmt", "heapless/defmt"]
 
