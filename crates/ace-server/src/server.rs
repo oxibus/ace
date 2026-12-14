@@ -1224,25 +1224,24 @@ where
                 return self.nrc(src, 0x27, H::Error::conditions_not_correct(), now);
             }
 
+            // The provider reports how many bytes it wrote. A count past the buffer is a broken
+            // provider, and the server must not slice with it.
+            let Some(seed) = seed_buf.get(..seed_len) else {
+                return self.nrc_too_long(src, 0x27, now);
+            };
+
             self.security.pending_seed.clear();
             // A truncated stored seed would make the later SendKey comparison run
             // against the wrong seed, so a legitimate unlock would fail with no
             // indication why.
-            if self
-                .security
-                .pending_seed
-                .extend_from_slice(&seed_buf[..seed_len])
-                .is_err()
-            {
+            if self.security.pending_seed.extend_from_slice(seed).is_err() {
                 self.security.pending_seed.clear();
                 return self.nrc_too_long(src, 0x27, now);
             }
             self.security.pending_level = level;
 
             let mut payload: Vec<u8, MAX_SEED> = Vec::new();
-            if payload.push(level).is_err()
-                || payload.extend_from_slice(&seed_buf[..seed_len]).is_err()
-            {
+            if payload.push(level).is_err() || payload.extend_from_slice(seed).is_err() {
                 self.security.pending_seed.clear();
                 self.security.pending_level = 0;
                 return self.nrc_too_long(src, 0x27, now);
@@ -1372,7 +1371,10 @@ where
                 .handler
                 .read_did(did, &mut data_buf)
                 .map_err(ServerError::Handler)?;
-            if resp.extend_from_slice(&data_buf[..len]).is_err() {
+            if data_buf
+                .get(..len)
+                .is_none_or(|d| resp.extend_from_slice(d).is_err())
+            {
                 return self.nrc_too_long(src, 0x22, now);
             }
         }
@@ -1565,7 +1567,9 @@ where
         if resp.push(sub_function).is_err()
             || resp.push(payload[1]).is_err()
             || resp.push(payload[2]).is_err()
-            || resp.extend_from_slice(&buf[..len]).is_err()
+            || buf
+                .get(..len)
+                .is_none_or(|d| resp.extend_from_slice(d).is_err())
         {
             return self.nrc_too_long(src, 0x31, now);
         }
@@ -1671,7 +1675,11 @@ where
         }
 
         let mut resp: Vec<u8, MAX_FRAME> = Vec::new();
-        if resp.push(sub_function).is_err() || resp.extend_from_slice(&buf[..len]).is_err() {
+        if resp.push(sub_function).is_err()
+            || buf
+                .get(..len)
+                .is_none_or(|d| resp.extend_from_slice(d).is_err())
+        {
             return self.nrc_too_long(src, 0x19, now);
         }
         self.pos(src, 0x19, &resp, now)
@@ -1818,7 +1826,9 @@ where
         if resp.push(payload[0]).is_err()
             || resp.push(payload[1]).is_err()
             || resp.push(control_param).is_err()
-            || resp.extend_from_slice(&buf[..len]).is_err()
+            || buf
+                .get(..len)
+                .is_none_or(|d| resp.extend_from_slice(d).is_err())
         {
             return self.nrc_too_long(src, 0x2F, now);
         }
@@ -1876,7 +1886,11 @@ where
             }
         };
 
-        self.pos(src, 0x34, &buf[..len], now)
+        let Some(data) = buf.get(..len) else {
+            return self.nrc_too_long(src, 0x34, now);
+        };
+
+        self.pos(src, 0x34, data, now)
     }
 
     fn on_transfer_data(
@@ -1920,7 +1934,11 @@ where
         };
 
         let mut resp: Vec<u8, MAX_FRAME> = Vec::new();
-        if resp.push(block_seq).is_err() || resp.extend_from_slice(&buf[..len]).is_err() {
+        if resp.push(block_seq).is_err()
+            || buf
+                .get(..len)
+                .is_none_or(|d| resp.extend_from_slice(d).is_err())
+        {
             return self.nrc_too_long(src, 0x36, now);
         }
         self.pos(src, 0x36, &resp, now)
@@ -1953,7 +1971,11 @@ where
             }
         };
 
-        self.pos(src, 0x37, &buf[..len], now)
+        let Some(data) = buf.get(..len) else {
+            return self.nrc_too_long(src, 0x37, now);
+        };
+
+        self.pos(src, 0x37, data, now)
     }
 
     fn on_file_transfer(
@@ -1992,7 +2014,11 @@ where
             .request_file_transfer(operation, path, &mut buf)
             .map_err(ServerError::Handler)?;
 
-        self.pos(src, 0x38, &buf[..len], now)
+        let Some(data) = buf.get(..len) else {
+            return self.nrc_too_long(src, 0x38, now);
+        };
+
+        self.pos(src, 0x38, data, now)
     }
 
     /// ReadMemoryByAddress (0x23).
@@ -2030,7 +2056,11 @@ where
             .read_memory_by_address(request.memory_address, request.memory_size, &mut buf)
             .map_err(ServerError::Handler)?;
 
-        self.pos(src, 0x23, &buf[..len], now)
+        let Some(data) = buf.get(..len) else {
+            return self.nrc_too_long(src, 0x23, now);
+        };
+
+        self.pos(src, 0x23, data, now)
     }
 
     /// ReadScalingDataByIdentifier (0x24).
@@ -2074,7 +2104,9 @@ where
 
         let mut resp: Vec<u8, MAX_FRAME> = Vec::new();
         if resp.extend_from_slice(&did.to_be_bytes()).is_err()
-            || resp.extend_from_slice(&buf[..len]).is_err()
+            || buf
+                .get(..len)
+                .is_none_or(|d| resp.extend_from_slice(d).is_err())
         {
             return self.nrc_too_long(src, 0x24, now);
         }
@@ -2117,7 +2149,11 @@ where
         }
 
         let mut resp: Vec<u8, MAX_FRAME> = Vec::new();
-        if resp.push(sub_function).is_err() || resp.extend_from_slice(&buf[..len]).is_err() {
+        if resp.push(sub_function).is_err()
+            || buf
+                .get(..len)
+                .is_none_or(|d| resp.extend_from_slice(d).is_err())
+        {
             return self.nrc_too_long(src, 0x29, now);
         }
         self.pos(src, 0x29, &resp, now)
@@ -2213,7 +2249,11 @@ where
         // RequestTransferExit (0x37) pass their sequence check, as after RequestDownload.
         self.transfer = Some(0x01);
 
-        self.pos(src, 0x35, &buf[..len], now)
+        let Some(data) = buf.get(..len) else {
+            return self.nrc_too_long(src, 0x35, now);
+        };
+
+        self.pos(src, 0x35, data, now)
     }
 
     /// WriteMemoryByAddress (0x3D).
@@ -2293,7 +2333,11 @@ where
             .secured_data_transmission(payload, &mut buf)
             .map_err(ServerError::Handler)?;
 
-        self.pos(src, 0x84, &buf[..len], now)
+        let Some(data) = buf.get(..len) else {
+            return self.nrc_too_long(src, 0x84, now);
+        };
+
+        self.pos(src, 0x84, data, now)
     }
 
     /// ResponseOnEvent (0x86).
@@ -2345,7 +2389,11 @@ where
         }
 
         let mut resp: Vec<u8, MAX_FRAME> = Vec::new();
-        if resp.push(event_type).is_err() || resp.extend_from_slice(&buf[..len]).is_err() {
+        if resp.push(event_type).is_err()
+            || buf
+                .get(..len)
+                .is_none_or(|d| resp.extend_from_slice(d).is_err())
+        {
             return self.nrc_too_long(src, 0x86, now);
         }
         self.pos(src, 0x86, &resp, now)
@@ -2408,7 +2456,11 @@ where
         }
 
         let mut resp: Vec<u8, MAX_FRAME> = Vec::new();
-        if resp.push(link_control_type).is_err() || resp.extend_from_slice(&buf[..len]).is_err() {
+        if resp.push(link_control_type).is_err()
+            || buf
+                .get(..len)
+                .is_none_or(|d| resp.extend_from_slice(d).is_err())
+        {
             return self.nrc_too_long(src, 0x87, now);
         }
         self.pos(src, 0x87, &resp, now)
@@ -2433,7 +2485,11 @@ where
             let did_low = (*did & 0xFF) as u8;
             let mut frame = Vec::new();
             // Unsolicited, so there is no request to answer with NRC 0x14.
-            if frame.push(did_low).is_err() || frame.extend_from_slice(&data_buf[..len]).is_err() {
+            if frame.push(did_low).is_err()
+                || data_buf
+                    .get(..len)
+                    .is_none_or(|d| frame.extend_from_slice(d).is_err())
+            {
                 return Err(ServerError::ResponseTooLong);
             }
 

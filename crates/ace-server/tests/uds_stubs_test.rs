@@ -762,3 +762,155 @@ fn a_suppressed_define_request_reaches_the_hook_and_sends_nothing() {
 }
 
 // endregion: The suppress bit
+
+// region: A hook that reports more bytes than its buffer holds
+
+/// Every hook returns a length one past its buffer, as a broken application would.
+struct Oversize;
+
+impl ServerHandler for Oversize {
+    type Error = BuiltinNrc;
+
+    fn read_did(&self, _did: u16, buf: &mut [u8]) -> Result<usize, Self::Error> {
+        Ok(buf.len() + 1)
+    }
+
+    fn write_did(&mut self, _did: u16, _data: &[u8]) -> Result<(), Self::Error> {
+        Ok(())
+    }
+
+    fn ecu_reset(&mut self, _reset_type: u8) -> Result<(), Self::Error> {
+        Ok(())
+    }
+
+    fn request_download(
+        &mut self,
+        _memory_address: &[u8],
+        _memory_size: &[u8],
+        _compression_method: u8,
+        _encrypting_method: u8,
+        buf: &mut [u8],
+    ) -> Result<usize, Self::Error> {
+        Ok(buf.len() + 1)
+    }
+
+    fn transfer_data(
+        &mut self,
+        _block_sequence_counter: u8,
+        _data: &[u8],
+        buf: &mut [u8],
+    ) -> Result<usize, Self::Error> {
+        Ok(buf.len() + 1)
+    }
+
+    fn request_transfer_exit(
+        &mut self,
+        _parameter_record: &[u8],
+        buf: &mut [u8],
+    ) -> Result<usize, Self::Error> {
+        Ok(buf.len() + 1)
+    }
+
+    fn request_file_transfer(
+        &mut self,
+        _operation: u8,
+        _path: &[u8],
+        buf: &mut [u8],
+    ) -> Result<usize, Self::Error> {
+        Ok(buf.len() + 1)
+    }
+
+    fn read_memory_by_address(
+        &self,
+        _memory_address: &[u8],
+        _memory_size: &[u8],
+        buf: &mut [u8],
+    ) -> Result<usize, Self::Error> {
+        Ok(buf.len() + 1)
+    }
+
+    fn read_scaling_data(&self, _did: u16, buf: &mut [u8]) -> Result<usize, Self::Error> {
+        Ok(buf.len() + 1)
+    }
+
+    fn authentication(
+        &mut self,
+        _sub_function: u8,
+        _data: &[u8],
+        buf: &mut [u8],
+    ) -> Result<usize, Self::Error> {
+        Ok(buf.len() + 1)
+    }
+
+    fn request_upload(
+        &mut self,
+        _data_format_identifier: u8,
+        _memory_address: &[u8],
+        _memory_size: &[u8],
+        buf: &mut [u8],
+    ) -> Result<usize, Self::Error> {
+        Ok(buf.len() + 1)
+    }
+
+    fn secured_data_transmission(
+        &mut self,
+        _request: &[u8],
+        buf: &mut [u8],
+    ) -> Result<usize, Self::Error> {
+        Ok(buf.len() + 1)
+    }
+
+    fn response_on_event(
+        &mut self,
+        _sub_function: u8,
+        _data: &[u8],
+        buf: &mut [u8],
+    ) -> Result<usize, Self::Error> {
+        Ok(buf.len() + 1)
+    }
+
+    fn link_control(
+        &mut self,
+        _link_control_type: u8,
+        _data: &[u8],
+        buf: &mut [u8],
+    ) -> Result<usize, Self::Error> {
+        Ok(buf.len() + 1)
+    }
+}
+
+#[test]
+fn a_hook_length_past_its_buffer_is_answered_with_0x14_and_does_not_panic() {
+    let services = [
+        0x22, 0x23, 0x24, 0x29, 0x34, 0x35, 0x36, 0x37, 0x38, 0x84, 0x86, 0x87,
+    ];
+    for request in [
+        &[0x22, 0xF1, 0x90][..],
+        &[0x23, 0x24, 0x00, 0x00, 0x12, 0x34, 0x00, 0x10][..],
+        &[0x24, 0xF1, 0x90][..],
+        &[0x29, 0x01][..],
+        &[0x34, 0x00, 0x24, 0x00, 0x00, 0x12, 0x34, 0x00, 0x10][..],
+        &[0x35, 0x00, 0x24, 0x00, 0x00, 0x12, 0x34, 0x00, 0x10][..],
+        &[0x38, 0x01, 0x00, 0x01, b'a'][..],
+        &[
+            0x84, 0x00, 0x01, 0x00, 0x00, 0x02, 0x00, 0x07, 0x31, 0xAA, 0xBB, 0xCC,
+        ][..],
+        &[0x86, 0x44, 0x02][..],
+        &[0x87, 0x01, 0x12][..],
+    ] {
+        let mut s = server(Oversize, &services);
+        let response = exchange(&mut s, request);
+        expect_nrc(response, request[0], 0x14);
+    }
+
+    // 0x36 and 0x37 need an open transfer, which 0x35 opens before its own reply fails.
+    let mut s = server(Oversize, &services);
+    exchange(
+        &mut s,
+        &[0x35, 0x00, 0x24, 0x00, 0x00, 0x12, 0x34, 0x00, 0x10],
+    );
+    expect_nrc(exchange(&mut s, &[0x36, 0x01, 0xAA]), 0x36, 0x14);
+    expect_nrc(exchange(&mut s, &[0x37]), 0x37, 0x14);
+}
+
+// endregion: A hook that reports more bytes than its buffer holds
