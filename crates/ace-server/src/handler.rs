@@ -47,7 +47,8 @@ pub trait ServerHandler {
     /// Executes an ECU Reset.
     ///
     /// Called for `EcuReset` (0x11). Reset Types: 0x01 Hard Reset, 0x02 KeyOffOnReset, 0x03
-    /// SoftReset. The positive response is sent before this hook is called.
+    /// SoftReset. The server sends the positive response after this hook accepts the reset. A
+    /// refused reset is sent as the NRC the hook returns.
     fn ecu_reset(&mut self, reset_type: u8) -> Result<(), Self::Error>;
 
     // endregion: Required Hooks
@@ -72,20 +73,24 @@ pub trait ServerHandler {
 
     /// Controls communication on a network channel.
     ///
-    /// Called for `CommunicationControl` (0x28)
+    /// Called for `CommunicationControl` (0x28). The positive response is 0x68 and the control
+    /// type, which the server sends itself, so the hook returns only accept or refuse.
     fn communication_control(
         &mut self,
         _control_type: u8,
         _comm_type: u8,
-    ) -> Result<usize, Self::Error> {
+    ) -> Result<(), Self::Error> {
         Err(Self::Error::service_not_supported())
     }
 
     /// Initiates a data download session.
     ///
-    /// Called for `RequestDownload` (0x34).
+    /// Called for `RequestDownload` (0x34). `compression_method` is the high nibble of the
+    /// dataFormatIdentifier and `encrypting_method` the low nibble. The address and size are the
+    /// raw bytes the request's addressAndLengthFormatIdentifier names, low nibble for the address.
     ///
-    /// Returns max block length encoded in `buf`.
+    /// Returns max block length encoded in `buf`. An `Ok` opens the transfer, and the server then
+    /// accepts TransferData blocks from counter 0x01.
     fn request_download(
         &mut self,
         _memory_address: &[u8],
@@ -114,7 +119,8 @@ pub trait ServerHandler {
 
     /// Transfers a block of data.
     ///
-    /// Called for `TransferData` (0x36).
+    /// Called for `TransferData` (0x36) only while a download is open and the counter is the next
+    /// one. The server advances the counter when this returns `Ok`.
     ///
     /// Returns the number of bytes written into `buf`.
     fn transfer_data(
@@ -172,9 +178,9 @@ pub trait ServerHandler {
     /// Reads diagnostic trouble code information.
     ///
     /// Called for `ReadDTCInformation` (0x19). Before this is called the server has checked that
-    /// `sub_function` is a defined report type and that `parameters` has the length that report
-    /// type needs. Reserved report types are refused with NRC 0x12, and a wrong length with
-    /// NRC 0x13.
+    /// `sub_function` is a report type it decodes, and that `parameters` has the length that report
+    /// type needs. Reserved and unsupported report types (0x0F to 0x13 among them) are refused with
+    /// NRC 0x12, and a wrong length with NRC 0x13.
     ///
     /// `parameters` holds the request bytes after the sub-function, for example the status mask
     /// or the DTC number. Write the response bytes that follow the sub-function (the response

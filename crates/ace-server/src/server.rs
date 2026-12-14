@@ -10,6 +10,7 @@ use ace_proto::uds::UdsFrame;
 use ace_uds::ext::UdsFrameExt;
 use ace_uds::message::ReadDtcInformationRequest;
 use ace_uds::message::ReadMemoryByAddressRequest;
+use ace_uds::message::RequestDownloadRequest;
 use ace_uds::message::RequestUploadRequest;
 use ace_uds::message::SecuredDataTransmissionRequest;
 use ace_uds::message::ServiceIdentifier;
@@ -318,6 +319,13 @@ pub struct UdsServer<
     security: SecurityState<MAX_SEED, MAX_SECURITY_LEVELS>,
     periodic: PeriodicState<MAX_PERIODIC>,
 
+    /// The block sequence counter the next TransferData must carry, while a download is open.
+    ///
+    /// `None` when no RequestDownload is in progress. An accepted RequestDownload sets it to 0x01,
+    /// each accepted TransferData advances it (0xFF rolls over to 0x00), and RequestTransferExit,
+    /// a session change, an ECU reset or an S3 timeout clears it.
+    transfer: Option<u8>,
+
     /// The request this server has answered with `0x78` and not yet finished.
     ///
     /// ISO 14229-1 makes the final response mandatory once `0x78` has been sent, so this is
@@ -387,6 +395,7 @@ where
             session: SessionState::new(),
             security: SecurityState::new(),
             periodic: PeriodicState::new(),
+            transfer: None,
             pending: None,
             inbound: AddressMode::Physical,
             outbox: Vec::new(),
@@ -616,7 +625,7 @@ where
 
             ServiceIdentifier::UdsServiceRequest(
                 UdsServiceRequest::DynamicallyDefineDataIdentifier,
-            ) => self.on_dynamically_define_data_identifier(src, &frame, now),
+            ) => self.on_dynamically_define_data_identifier(src, &frame, suppressed, now),
 
             ServiceIdentifier::UdsServiceRequest(UdsServiceRequest::RequestUpload) => {
                 self.on_request_upload(src, &frame, now)
@@ -719,6 +728,7 @@ where
             self.session.security_level = 0;
             self.session.dtc_setting_on = true;
             self.security.clear_pending();
+            self.transfer = None;
         }
     }
 
@@ -734,15 +744,16 @@ where
     /// Both codes are suppressed on a functionally addressed request, so this changes
     /// only what a physically addressed tester is told - accurately.
     fn guard_service(&self, sid: u8) -> Result<(), u8> {
-        if self.config.find_service(sid).is_none() {
+        let Some(service) = self.config.find_service(sid) else {
             return Err(H::Error::service_not_supported().into());
-        }
+        };
 
         if !self.config.service_allowed(sid, self.session.session_type) {
             return Err(H::Error::service_not_supported_in_active_session().into());
         }
 
-        Ok(())
+        // The service's own security level, from `ServiceConfig::secured`. 0 means no security.
+        self.guard_security(service.security_level)
     }
 
     fn guard_security(&self, required: u8) -> Result<(), u8> {
@@ -811,6 +822,28 @@ where
         now: Instant,
     ) -> Result<(), ServerError<H::Error>> {
         self.nrc_raw(dst, request_sid, H::Error::response_too_long().into(), now)
+    }
+
+    /// Answers a transfer step (RequestDownload, TransferData, RequestTransferExit) that the
+    /// handler refused.
+    ///
+    /// A `0x78` from the handler means the step was accepted and will finish later, so the
+    /// transfer state moves to `counter_after` now. Any other refusal leaves the state as it was.
+    fn refuse_transfer_step(
+        &mut self,
+        dst: &NodeAddress,
+        request_sid: u8,
+        error: H::Error,
+        counter_after: Option<u8>,
+        now: Instant,
+    ) -> Result<(), ServerError<H::Error>> {
+        let nrc_byte: u8 = error.into();
+        let pending: u8 = H::Error::response_pending().into();
+        if nrc_byte == pending {
+            self.transfer = counter_after;
+            return self.begin_pending(dst, request_sid, now);
+        }
+        self.nrc_raw(dst, request_sid, nrc_byte, now)
     }
 
     fn nrc(
@@ -972,14 +1005,22 @@ where
         suppressed: bool,
         now: Instant,
     ) -> Result<(), ServerError<H::Error>> {
-        // TesterPresent: sub-function is always 0x00.
-        // The only meaningful information is the suppress bit.
+        // The request is the sub-function byte alone, and the only valid value is 0x00.
+        if frame.payload().len() != 1 {
+            return self.nrc(
+                src,
+                0x3E,
+                H::Error::incorrect_message_length_or_invalid_format(),
+                now,
+            );
+        }
+        if frame.sub_function_value() != Some(0x00) {
+            return self.nrc(src, 0x3E, H::Error::sub_function_not_supported(), now);
+        }
         if suppressed {
             return Ok(());
         }
-        // Echo sub-function value (suppress bit cleared) in response.
-        let sf = frame.sub_function_value().unwrap_or(0x00);
-        self.pos(src, 0x3E, &[sf], now)
+        self.pos(src, 0x3E, &[0x00], now)
     }
 
     fn on_session_control(
@@ -989,10 +1030,10 @@ where
         suppressed: bool,
         now: Instant,
     ) -> Result<(), ServerError<H::Error>> {
-        // Sub-function value IS the session type byte.
+        // Sub-function value IS the session type byte, and the request carries nothing after it.
         let session_type = match frame.sub_function_value() {
-            Some(v) => v,
-            None => {
+            Some(v) if frame.payload().len() == 1 => v,
+            _ => {
                 return self.nrc(
                     src,
                     0x10,
@@ -1014,6 +1055,7 @@ where
             self.session.dtc_setting_on = true;
         }
         self.security.clear_pending();
+        self.transfer = None;
 
         if suppressed {
             return Ok(());
@@ -1052,10 +1094,10 @@ where
         suppressed: bool,
         now: Instant,
     ) -> Result<(), ServerError<H::Error>> {
-        // Sub-function value IS the reset type byte.
+        // Sub-function value IS the reset type byte, and the request carries nothing after it.
         let reset_type = match frame.sub_function_value() {
-            Some(v) => v,
-            None => {
+            Some(v) if frame.payload().len() == 1 => v,
+            _ => {
                 return self.nrc(
                     src,
                     0x11,
@@ -1088,6 +1130,7 @@ where
         self.session.dtc_setting_on = true;
         self.session.last_rx = now;
         self.security.clear_pending();
+        self.transfer = None;
 
         // Lockouts deliberately survive. Clearing them would make a reset an escape from
         // the attempt limit, so an attacker could reset between guesses and never be
@@ -1116,6 +1159,12 @@ where
             }
         };
 
+        // Sub-function 0x00 is reserved. Refusing it here keeps the sendKey path from computing
+        // `0 - 1`, which panics in debug and test builds.
+        if access_type == 0x00 {
+            return self.nrc(src, 0x27, H::Error::sub_function_not_supported(), now);
+        }
+
         let is_request_seed = access_type % 2 != 0;
 
         if is_request_seed {
@@ -1126,6 +1175,26 @@ where
             }
             if self.config.find_security_level(level).is_none() {
                 return self.nrc(src, 0x27, H::Error::sub_function_not_supported(), now);
+            }
+
+            // Already unlocked for this level: ISO 14229-1 answers with an all-zero seed, not a new
+            // one. No seed is stored, so a key sent against it is refused as out of sequence.
+            if self.session.security_level == level {
+                self.security.clear_pending();
+                let seed_length = self
+                    .config
+                    .find_security_level(level)
+                    .map_or(0, |l| l.seed_length);
+                let mut payload: Vec<u8, MAX_SEED> = Vec::new();
+                if payload.push(level).is_err() {
+                    return self.nrc_too_long(src, 0x27, now);
+                }
+                for _ in 0..seed_length {
+                    if payload.push(0).is_err() {
+                        return self.nrc_too_long(src, 0x27, now);
+                    }
+                }
+                return self.pos(src, 0x27, &payload, now);
             }
 
             let mut seed_buf = [0u8; MAX_SEED];
@@ -1177,9 +1246,13 @@ where
             }
             self.pos(src, 0x27, &payload, now)
         } else {
-            // SendKey - key bytes are the payload after the sub-function byte.
-            let level = access_type - 1; // RequestSeed level
+            // SendKey: the level is the requestSeed value less one. access_type is even and not 0
+            // here, so the subtraction cannot underflow.
+            let level = access_type - 1;
 
+            if self.config.find_security_level(level).is_none() {
+                return self.nrc(src, 0x27, H::Error::sub_function_not_supported(), now);
+            }
             if self.security.is_locked(level, now) {
                 return self.nrc(src, 0x27, H::Error::required_time_delay_not_expired(), now);
             }
@@ -1347,22 +1420,20 @@ where
         &mut self,
         src: &NodeAddress,
         frame: &UdsFrame<'_>,
-        _suppressed: bool,
+        suppressed: bool,
         now: Instant,
     ) -> Result<(), ServerError<H::Error>> {
-        let payload = frame.payload();
-        if payload.is_empty() {
+        // The transmission mode is the sub-function byte. Its suppress bit is masked off, and the
+        // identifiers follow it.
+        let Some(mode) = frame.sub_function_value() else {
             return self.nrc(
                 src,
                 0x2A,
                 H::Error::incorrect_message_length_or_invalid_format(),
                 now,
             );
-        }
-
-        // Byte 0 is transmission mode, remaining bytes are periodic DID identifiers.
-        let mode = payload[0];
-        let periodic_ids = payload.get(1..).unwrap_or(&[]);
+        };
+        let periodic_ids = frame.payload().get(1..).unwrap_or(&[]);
 
         match mode {
             // stopSending
@@ -1370,9 +1441,31 @@ where
                 for &id in periodic_ids {
                     self.periodic.cancel(0xF200u16 | id as u16, src);
                 }
+                if suppressed {
+                    return Ok(());
+                }
                 self.pos(src, 0x2A, &[mode], now)
             }
             0x01..=0x03 => {
+                // A subscribe names at least one identifier.
+                if periodic_ids.is_empty() {
+                    return self.nrc(
+                        src,
+                        0x2A,
+                        H::Error::incorrect_message_length_or_invalid_format(),
+                        now,
+                    );
+                }
+
+                // Every identifier is checked before any is subscribed. A refused request
+                // therefore leaves no subscription behind.
+                for &id in periodic_ids {
+                    let did = 0xF200u16 | id as u16;
+                    if !self.config.did_readable(did, self.session.session_type) {
+                        return self.nrc(src, 0x2A, H::Error::request_out_of_range(), now);
+                    }
+                }
+
                 let requested_interval = match mode {
                     0x01 => periodic::SLOW,
                     0x02 => periodic::MEDIUM,
@@ -1381,10 +1474,6 @@ where
 
                 for &id in periodic_ids {
                     let did = 0xF200u16 | id as u16;
-
-                    if !self.config.did_readable(did, self.session.session_type) {
-                        return self.nrc(src, 0x2A, H::Error::request_out_of_range(), now);
-                    }
 
                     let effective = self
                         .config
@@ -1416,6 +1505,9 @@ where
                     }
                 }
 
+                if suppressed {
+                    return Ok(());
+                }
                 self.pos(src, 0x2A, &[mode], now)
             }
             _ => self.nrc(src, 0x2A, H::Error::sub_function_not_supported(), now),
@@ -1442,6 +1534,10 @@ where
         }
 
         let sub_function = frame.sub_function_value().unwrap_or(0);
+        // Routine control types are 0x01 to 0x03 (ISO 14229-1). Others are reserved.
+        if !matches!(sub_function, 0x01..=0x03) {
+            return self.nrc(src, 0x31, H::Error::sub_function_not_supported(), now);
+        }
         let routine_id = u16::from_be_bytes([payload[1], payload[2]]);
         let option_record = payload.get(3..).unwrap_or(&[]);
 
@@ -1539,6 +1635,11 @@ where
                 return self.nrc(src, 0x19, H::Error::sub_function_not_supported(), now);
             }
             Ok(_) if cursor.is_empty() => {}
+            // shortcut: report types 0x0F to 0x13 have no codec variant and are refused as
+            // unsupported, upgrade when the codec and the handler can serve them.
+            Err(_) if (0x0F..=0x13).contains(&sub_function) => {
+                return self.nrc(src, 0x19, H::Error::sub_function_not_supported(), now);
+            }
             _ => {
                 return self.nrc(
                     src,
@@ -1631,6 +1732,22 @@ where
         }
 
         let control_type = frame.sub_function_value().unwrap_or(0);
+        // Types 0x04 and 0x05 carry a two-byte node identification number after communicationType.
+        // Types 0x06 to 0x3F and 0x7F are reserved by ISO 14229-1.
+        match control_type {
+            0x04 | 0x05 if payload.len() != 4 => {
+                return self.nrc(
+                    src,
+                    0x28,
+                    H::Error::incorrect_message_length_or_invalid_format(),
+                    now,
+                );
+            }
+            0x06..=0x3F | 0x7F => {
+                return self.nrc(src, 0x28, H::Error::sub_function_not_supported(), now);
+            }
+            _ => {}
+        }
         let comm_type = payload[1];
 
         self.handler
@@ -1671,9 +1788,11 @@ where
             .io_control(did, control_param, control_state, &mut buf)
             .map_err(ServerError::Handler)?;
 
+        // The positive response echoes the DID and inputOutputControlParameter, then the status record.
         let mut resp: Vec<u8, MAX_FRAME> = Vec::new();
         if resp.push(payload[0]).is_err()
             || resp.push(payload[1]).is_err()
+            || resp.push(control_param).is_err()
             || resp.extend_from_slice(&buf[..len]).is_err()
         {
             return self.nrc_too_long(src, 0x2F, now);
@@ -1688,40 +1807,43 @@ where
         _suppressed: bool,
         now: Instant,
     ) -> Result<(), ServerError<H::Error>> {
-        // Payload: [data_format_identifier, address_and_length_format,
-        //           memory_address..., memory_size...]
-        let payload = frame.payload();
-        if payload.len() < 3 {
-            return self.nrc(
-                src,
-                0x34,
-                H::Error::incorrect_message_length_or_invalid_format(),
-                now,
-            );
-        }
+        // Payload: dataFormatIdentifier, addressAndLengthFormatIdentifier, memoryAddress,
+        // memorySize. The typed codec reads the lengths: low nibble for the address, high nibble
+        // for the size. Trailing bytes are an incorrect length.
+        let mut cursor = frame.payload();
+        let request = match RequestDownloadRequest::decode(&mut cursor) {
+            Ok(request) if cursor.is_empty() => request,
+            _ => {
+                return self.nrc(
+                    src,
+                    0x34,
+                    H::Error::incorrect_message_length_or_invalid_format(),
+                    now,
+                );
+            }
+        };
 
-        let data_format = payload[0];
-        let addr_and_len_format = payload[1];
-        let addr_len = (addr_and_len_format >> 4) as usize;
-        let size_len = (addr_and_len_format & 0x0F) as usize;
-
-        if payload.len() < 2 + addr_len + size_len {
-            return self.nrc(
-                src,
-                0x34,
-                H::Error::incorrect_message_length_or_invalid_format(),
-                now,
-            );
-        }
-
-        let memory_address = &payload[2..2 + addr_len];
-        let memory_size = &payload[2 + addr_len..2 + addr_len + size_len];
+        // dataFormatIdentifier: high nibble is the compression method, low nibble the encrypting
+        // method.
+        let compression = request.data_format_identifier >> 4;
+        let encryption = request.data_format_identifier & 0x0F;
 
         let mut buf = [0u8; 64];
-        let len = self
-            .handler
-            .request_download(memory_address, memory_size, data_format, 0, &mut buf)
-            .map_err(ServerError::Handler)?;
+        let len = match self.handler.request_download(
+            request.memory_address,
+            request.memory_size,
+            compression,
+            encryption,
+            &mut buf,
+        ) {
+            Ok(len) => {
+                self.transfer = Some(0x01);
+                len
+            }
+            Err(error) => {
+                return self.refuse_transfer_step(src, 0x34, error, Some(0x01), now);
+            }
+        };
 
         self.pos(src, 0x34, &buf[..len], now)
     }
@@ -1743,14 +1865,28 @@ where
             );
         }
 
+        // Blocks are accepted only inside an open download, and in sequence.
         let block_seq = payload[0];
+        let Some(expected) = self.transfer else {
+            return self.nrc(src, 0x36, H::Error::request_sequence_error(), now);
+        };
+        if block_seq != expected {
+            return self.nrc(src, 0x36, H::Error::wrong_block_sequence_counter(), now);
+        }
+
         let data = payload.get(1..).unwrap_or(&[]);
+        let next = expected.wrapping_add(1);
 
         let mut buf = [0u8; MAX_FRAME];
-        let len = self
-            .handler
-            .transfer_data(block_seq, data, &mut buf)
-            .map_err(ServerError::Handler)?;
+        let len = match self.handler.transfer_data(block_seq, data, &mut buf) {
+            Ok(len) => {
+                self.transfer = Some(next);
+                len
+            }
+            Err(error) => {
+                return self.refuse_transfer_step(src, 0x36, error, Some(next), now);
+            }
+        };
 
         let mut resp: Vec<u8, MAX_FRAME> = Vec::new();
         if resp.push(block_seq).is_err() || resp.extend_from_slice(&buf[..len]).is_err() {
@@ -1766,13 +1902,25 @@ where
         _suppressed: bool,
         now: Instant,
     ) -> Result<(), ServerError<H::Error>> {
+        if self.transfer.is_none() {
+            return self.nrc(src, 0x37, H::Error::request_sequence_error(), now);
+        }
+
         let parameter_record = frame.payload();
 
         let mut buf = [0u8; MAX_FRAME];
-        let len = self
+        let len = match self
             .handler
             .request_transfer_exit(parameter_record, &mut buf)
-            .map_err(ServerError::Handler)?;
+        {
+            Ok(len) => {
+                self.transfer = None;
+                len
+            }
+            Err(error) => {
+                return self.refuse_transfer_step(src, 0x37, error, None, now);
+            }
+        };
 
         self.pos(src, 0x37, &buf[..len], now)
     }
@@ -1797,7 +1945,15 @@ where
         let operation = payload[0];
         // Bytes 1-2 are file path length (big-endian u16), rest is path
         let path_len = u16::from_be_bytes([payload[1], payload[2]]) as usize;
-        let path = payload.get(3..3 + path_len).unwrap_or(&[]);
+        // A declared path longer than the request is an incorrect length, not an empty path.
+        let Some(path) = payload.get(3..3 + path_len) else {
+            return self.nrc(
+                src,
+                0x38,
+                H::Error::incorrect_message_length_or_invalid_format(),
+                now,
+            );
+        };
 
         let mut buf = [0u8; MAX_FRAME];
         let len = self
@@ -1935,18 +2091,15 @@ where
     /// Sub-functions 0x01 to 0x03 are defined. A reserved one (0x00 or 0x04 to 0x7F) is NRC 0x12.
     /// The handler accepts or refuses the definition, and the server sends the positive response,
     /// which echoes the sub-function and the DDID.
-    ///
-    /// shortcut: `has_sub_function` in ace-uds does not list 0x2C, so `frame.is_suppressed()`
-    /// is always false for it. The suppress bit is read from the first payload byte here. Remove
-    /// this when 0x2C is listed there.
     fn on_dynamically_define_data_identifier(
         &mut self,
         src: &NodeAddress,
         frame: &UdsFrame<'_>,
+        suppressed: bool,
         now: Instant,
     ) -> Result<(), ServerError<H::Error>> {
         let payload = frame.payload();
-        let Some(&first) = payload.first() else {
+        let Some(sub_function) = frame.sub_function_value() else {
             return self.nrc(
                 src,
                 0x2C,
@@ -1954,8 +2107,6 @@ where
                 now,
             );
         };
-        let suppressed = (first & 0x80) != 0;
-        let sub_function = first & 0x7F;
         if !matches!(sub_function, 0x01..=0x03) {
             return self.nrc(src, 0x2C, H::Error::sub_function_not_supported(), now);
         }

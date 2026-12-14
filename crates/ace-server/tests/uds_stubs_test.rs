@@ -645,7 +645,7 @@ fn a_suppressed_authentication_reaches_the_hook_and_sends_nothing() {
 
 #[test]
 fn a_suppressed_define_request_reaches_the_hook_and_sends_nothing() {
-    // 0x2C is missing from has_sub_function, so the server reads the suppress bit itself.
+    // 0x2C is listed in has_sub_function, so the suppress bit comes from the frame.
     let seen = Log::default();
     let mut s = server(probe(&seen), &ALL_SERVICES);
 
