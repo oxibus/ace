@@ -1823,6 +1823,12 @@ where
             }
         };
 
+        // A zero length nibble leaves the address or the size empty. ISO 14229-1 refuses that as
+        // requestOutOfRange, before the handler runs.
+        if request.memory_address.is_empty() || request.memory_size.is_empty() {
+            return self.nrc(src, 0x34, H::Error::request_out_of_range(), now);
+        }
+
         // dataFormatIdentifier: high nibble is the compression method, low nibble the encrypting
         // method.
         let compression = request.data_format_identifier >> 4;

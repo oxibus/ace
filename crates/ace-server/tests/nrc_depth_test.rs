@@ -418,6 +418,26 @@ fn request_download_refuses_trailing_bytes() {
     assert!(log.borrow().downloads.is_empty());
 }
 
+/// Issue #13. A zero length nibble leaves the address or the size empty. ISO 14229-1 refuses that
+/// as requestOutOfRange, and the handler is not called.
+#[test]
+fn request_download_refuses_a_zero_length_nibble() {
+    let (mut s, log) = server(false);
+    // 0x40: address length 0, size length 4.
+    assert_nrc(
+        &one(&mut s, &[0x34, 0x00, 0x40, 0x00, 0x00, 0x10, 0x00]),
+        0x34,
+        0x31,
+    );
+    // 0x04: address length 4, size length 0.
+    assert_nrc(
+        &one(&mut s, &[0x34, 0x00, 0x04, 0x12, 0x34, 0x56, 0x78]),
+        0x34,
+        0x31,
+    );
+    assert!(log.borrow().downloads.is_empty());
+}
+
 /// Rank 4. TransferData with no download in progress is requestSequenceError, and the handler is
 /// not called.
 #[test]
