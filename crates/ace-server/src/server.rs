@@ -12,8 +12,11 @@ use ace_uds::message::ReadDtcInformationRequest;
 use ace_uds::message::ReadMemoryByAddressRequest;
 use ace_uds::message::RequestDownloadRequest;
 use ace_uds::message::RequestUploadRequest;
+use ace_uds::message::ResponseOnEventRequest;
 use ace_uds::message::SecuredDataTransmissionRequest;
 use ace_uds::message::ServiceIdentifier;
+use ace_uds::message::VerifyModeTransitionWithFixedParameterRequest;
+use ace_uds::message::VerifyModeTransitionWithSpecificParameterRequest;
 use ace_uds::message::WriteMemoryByAddressRequest;
 use ace_uds::message::service::UdsServiceRequest;
 use ace_uds::{UdsError, ValidationError};
@@ -2317,6 +2320,18 @@ where
         if !matches!(event_type, 0x00 | 0x01 | 0x03..=0x09) {
             return self.nrc(src, 0x86, H::Error::sub_function_not_supported(), now);
         }
+
+        // Each event type has its own parameter record, which the typed codec reads. A record
+        // that is cut short, or a fixed one followed by more bytes, is an incorrect length.
+        let mut cursor = frame.payload();
+        if ResponseOnEventRequest::decode(&mut cursor).is_err() || !cursor.is_empty() {
+            return self.nrc(
+                src,
+                0x86,
+                H::Error::incorrect_message_length_or_invalid_format(),
+                now,
+            );
+        }
         let data = frame.payload().get(1..).unwrap_or(&[]);
 
         let mut buf = [0u8; MAX_FRAME];
@@ -2359,6 +2374,28 @@ where
             return self.nrc(src, 0x87, H::Error::sub_function_not_supported(), now);
         }
         let data = frame.payload().get(1..).unwrap_or(&[]);
+
+        // Type 0x01 carries a one-byte linkControlModeIdentifier and type 0x02 a three-byte
+        // linkRecord. Missing or extra bytes are an incorrect length.
+        // shortcut: type 0x03 and the manufacturer range 0x40 to 0x7E keep any record, because
+        // the codec's transition-mode request does not match the ISO layout. Check it first.
+        let mut cursor = data;
+        let record_ok = match link_control_type {
+            0x01 => VerifyModeTransitionWithFixedParameterRequest::decode(&mut cursor).is_ok(),
+            0x02 => VerifyModeTransitionWithSpecificParameterRequest::decode(&mut cursor).is_ok(),
+            _ => {
+                cursor = &[];
+                true
+            }
+        };
+        if !record_ok || !cursor.is_empty() {
+            return self.nrc(
+                src,
+                0x87,
+                H::Error::incorrect_message_length_or_invalid_format(),
+                now,
+            );
+        }
 
         let mut buf = [0u8; MAX_FRAME];
         let len = self

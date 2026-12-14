@@ -700,6 +700,45 @@ fn a_zero_address_or_size_length_is_refused_with_0x31_before_the_hook() {
 }
 
 #[test]
+fn response_on_event_and_link_control_need_their_exact_parameter_record() {
+    for (request, sid) in [
+        // 0x86 00 needs eventWindowTime, and nothing after it.
+        (&[0x86, 0x00][..], 0x86),
+        (&[0x86, 0x00, 0x02, 0xFF][..], 0x86),
+        (&[0x86, 0x04][..], 0x86),
+        // 0x86 08 needs eventWindowTime and a DTC status mask.
+        (&[0x86, 0x08, 0x02][..], 0x86),
+        (&[0x86, 0x08, 0x02, 0xFF, 0x00][..], 0x86),
+        // 0x87 01 needs a one-byte mode identifier, 0x87 02 a three-byte linkRecord.
+        (&[0x87, 0x01][..], 0x87),
+        (&[0x87, 0x01, 0x12, 0xFF][..], 0x87),
+        (&[0x87, 0x02, 0x01, 0x02][..], 0x87),
+        (&[0x87, 0x02, 0x01, 0x02, 0x03, 0x04][..], 0x87),
+    ] {
+        let seen = Log::default();
+        let mut s = server(probe(&seen), &ALL_SERVICES);
+
+        expect_nrc(exchange(&mut s, request), sid, 0x13);
+        assert!(
+            seen.borrow().is_empty(),
+            "{request:02x?} must not reach the hook"
+        );
+    }
+
+    let seen = Log::default();
+    let mut s = server(probe(&seen), &ALL_SERVICES);
+    assert!(exchange(&mut s, &[0x86, 0x00, 0x02]).is_some());
+    assert!(exchange(&mut s, &[0x87, 0x02, 0x01, 0x02, 0x03]).is_some());
+    assert_eq!(
+        *seen.borrow(),
+        vec![
+            Call::ResponseOnEvent(0x00, vec![0x02]),
+            Call::LinkControl(0x02, vec![0x01, 0x02, 0x03]),
+        ]
+    );
+}
+
+#[test]
 fn a_suppressed_authentication_reaches_the_hook_and_sends_nothing() {
     let seen = Log::default();
     let mut s = server(probe(&seen), &ALL_SERVICES);
