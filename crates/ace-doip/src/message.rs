@@ -33,9 +33,10 @@ impl<'a> FrameRead<'a> for DoipMessage<'a> {
 
         let header = DoipHeader::decode(buf)?;
 
-        // The same inverse-version rule `validate_header` enforces. The declared length is
-        // not checked here: a cursor may hold bytes after this message, so framed input
-        // needs `decode_frame` or `validate_header`.
+        // The same inverse-version rule `validate_header` enforces.
+        // shortcut: the declared payload length is not checked here, because a cursor can
+        // hold bytes after this message. Upgrade to a length check when this decoder reads
+        // framed input; until then, framed input goes through `decode_frame`.
         let version = header.protocol_version as u8;
         if header.inverse_protocol_version != !version {
             return Err(DoipError::Validation(
