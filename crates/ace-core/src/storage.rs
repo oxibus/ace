@@ -27,6 +27,7 @@ use core::ops::{Deref, DerefMut, RangeBounds};
 /// what failed without consulting the signature. [`Vec::push`] instead returns the
 /// rejected item, which carries strictly more information.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
 pub struct CapacityError;
 
 impl core::fmt::Display for CapacityError {
@@ -37,6 +38,7 @@ impl core::fmt::Display for CapacityError {
 
 /// A collection bounded to `N` items in every configuration.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
 pub struct Vec<T, const N: usize> {
     #[cfg(not(feature = "alloc"))]
     inner: heapless::Vec<T, N>,

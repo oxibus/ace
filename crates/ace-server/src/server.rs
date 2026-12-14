@@ -20,6 +20,7 @@ use crate::security_provider::SecurityProvider;
 // region: ServerError
 
 #[derive(Debug)]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
 pub enum ServerError<E: NrcError> {
     Handler(E),
 
@@ -48,6 +49,7 @@ pub enum ServerError<E: NrcError> {
 
 /// A request answered with `0x78` and awaiting its final response.
 #[derive(Debug, Clone)]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
 struct PendingRequest {
     /// Who to answer. Kept because the final response must reach the original requester
     /// even though no frame is in hand when it is produced.
@@ -65,6 +67,7 @@ struct PendingRequest {
 // region: SessionState
 
 #[derive(Debug, Clone)]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
 struct SessionState {
     session_type: u8,
     last_rx: Instant,
@@ -89,7 +92,6 @@ impl SessionState {
 
 // region: SecurityState
 
-#[derive(Debug, Clone)]
 /// Per-level security bookkeeping.
 ///
 /// Both tables are sized by `MAX_SECURITY_LEVELS`, the same bound the consumer
@@ -98,6 +100,8 @@ impl SessionState {
 /// state could not track them all - ISO 14229-1 permits far more than 8. Because
 /// `ServerConfig::security_levels` is itself bounded by `MAX_SECURITY_LEVELS`, these
 /// can now always hold an entry for every level the consumer configured.
+#[derive(Debug, Clone)]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
 struct SecurityState<const MAX_SEED: usize, const MAX_SECURITY_LEVELS: usize> {
     pending_seed: Vec<u8, MAX_SEED>,
     pending_level: u8,
@@ -182,6 +186,7 @@ impl<const MAX_SEED: usize, const MAX_SECURITY_LEVELS: usize>
 // region: PeriodicEntry / PeriodicState
 
 #[derive(Debug, Clone)]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
 struct PeriodicEntry {
     did: u16,
     interval: Duration,
@@ -190,6 +195,7 @@ struct PeriodicEntry {
 }
 
 #[derive(Debug)]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
 struct PeriodicState<const MAX_PERIODIC: usize> {
     entries: Vec<PeriodicEntry, MAX_PERIODIC>,
 }
@@ -272,6 +278,7 @@ impl<const MAX_PERIODIC: usize> PeriodicState<MAX_PERIODIC> {
 /// All timing is driven by [`tick`] - no blocking, no hardware timers,
 /// no OS calls. Suitable for direct use as a `SimNode` in `ace-sim`.
 #[derive(Debug)]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
 pub struct UdsServer<
     const MAX_FRAME: usize,
     const MAX_OUTBOX: usize,

@@ -21,7 +21,8 @@ use crate::{ClientError, config::ClientConfig, event::ClientEvent, pending::Pend
 ///
 /// `N` - maximum number of concurrent pending requests. Defaults to 1. UDS is strictly sequential
 /// in most implementations - use `UdsClient<1>` unless you have a specific need for pipelining.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
 pub struct UdsClient<
     const PENDING: usize,
     const SIM_MAX_FRAME: usize,
