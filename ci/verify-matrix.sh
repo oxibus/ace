@@ -21,10 +21,14 @@ cargo test -p ace-tests --no-default-features -j "$JOBS"
 # Every production protocol/simulation crate must build for a real embedded target
 # without default features. ace-tests, ace-api, and ace-transport are host-side
 # integration/facade crates and are intentionally outside this target matrix.
-for crate in \
-    ace-core ace-proto ace-uds ace-can ace-doip ace-server ace-client ace-gateway ace-sim
- do
-    cargo build -p "$crate" --no-default-features --target "$TARGET" -j "$JOBS"
+# The same crates also build for a Cortex-M0 (thumbv6m, no native atomics) and a RISC-V
+# (riscv32imc, no atomics extension) target. Every crate builds on both today, so none is skipped.
+for target in "$TARGET" thumbv6m-none-eabi riscv32imc-unknown-none-elf; do
+    for crate in \
+        ace-core ace-proto ace-uds ace-can ace-doip ace-server ace-client ace-gateway ace-sim
+    do
+        cargo build -p "$crate" --no-default-features --target "$target" -j "$JOBS"
+    done
 done
 
 # Each crate on its own, on the embedded target, with the optional features that
