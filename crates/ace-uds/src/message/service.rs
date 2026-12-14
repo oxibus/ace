@@ -209,6 +209,18 @@ impl ServiceIdentifier {
                 | ServiceIdentifier::UdsServiceResponse(UdsServiceResponse::ReadDtcInformation)
                 | ServiceIdentifier::UdsServiceRequest(UdsServiceRequest::RoutineControl)
                 | ServiceIdentifier::UdsServiceResponse(UdsServiceResponse::RoutineControl)
+                | ServiceIdentifier::UdsServiceRequest(
+                    UdsServiceRequest::ReadDataByPeriodicIdentifier
+                )
+                | ServiceIdentifier::UdsServiceResponse(
+                    UdsServiceResponse::ReadDataByPeriodicIdentifier
+                )
+                | ServiceIdentifier::UdsServiceRequest(
+                    UdsServiceRequest::DynamicallyDefineDataIdentifier
+                )
+                | ServiceIdentifier::UdsServiceResponse(
+                    UdsServiceResponse::DynamicallyDefineDataIdentifier
+                )
         )
     }
 }
