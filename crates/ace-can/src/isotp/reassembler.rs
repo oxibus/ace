@@ -155,8 +155,12 @@ impl<const MAX_FRAME: usize> Reassembler<MAX_FRAME> {
                 if len > MAX_FRAME {
                     return Err(IsoTpError::PayloadTooLarge);
                 }
-                let copy_len = data.len().min(len).min(MAX_FRAME);
-                self.buf[..copy_len].copy_from_slice(&data[..copy_len]);
+                // The PCI promises `len` bytes. A frame that carries fewer must not
+                // complete a message, or the missing bytes come from an earlier one.
+                if data.len() < len {
+                    return Err(IsoTpError::FrameTooShort { actual: data.len() });
+                }
+                self.buf[..len].copy_from_slice(&data[..len]);
                 self.state = ReassemblerState::Idle;
                 Ok(ReassembleResult::Complete { len })
             }
