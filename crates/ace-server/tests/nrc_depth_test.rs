@@ -400,13 +400,14 @@ fn io_control_refuses_a_secured_did_until_unlocked() {
     assert_eq!(log.borrow().io_controls, vec![0xF191]);
 }
 
-/// Rank 9. ISO 14229-1 report types 0x0F to 0x13 have no codec variant. They are refused as
-/// subFunctionNotSupported, not as an incorrect length. A known report type with its parameter
-/// missing is still a length error.
+/// Rank 9. A reserved report type is refused as subFunctionNotSupported, not as an incorrect
+/// length. A known report type with its parameter missing is still a length error.
 #[test]
 fn unsupported_dtc_report_type_is_sub_function_not_supported() {
     let (mut s, _) = server(false);
-    assert_nrc(&one(&mut s, &[0x19, 0x0F]), 0x19, 0x12);
+    // 0x1B is reserved. 0x0F is a known report type and is missing its status mask.
+    assert_nrc(&one(&mut s, &[0x19, 0x1B]), 0x19, 0x12);
+    assert_nrc(&one(&mut s, &[0x19, 0x0F]), 0x19, 0x13);
     assert_nrc(&one(&mut s, &[0x19, 0x02]), 0x19, 0x13);
 }
 

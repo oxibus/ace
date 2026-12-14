@@ -36,6 +36,26 @@ pub enum ReadDtcInformationRequest {
     ReportMostRecentTestFailedDtcRequest(ReportMostRecentTestFailedDtcRequest),
     #[frame(id = 0x0E)]
     ReportMostRecentConfirmedDtcRequest(ReportMostRecentConfirmedDtcRequest),
+    // Report types 0x0F to 0x13 are the mirror-memory and emissions-OBD types of the 2013
+    // edition. Each reuses the request layout of an existing report type, which is how this
+    // codec reads them. NOT VERIFIED against the standard text: confirm the layouts and that
+    // the 2020 edition still defines them before relying on them.
+    #[frame(id = 0x0F)]
+    ReportMirrorMemoryDtcByStatusMaskRequest(ReportMirrorMemoryDtcByStatusMaskRequest),
+    #[frame(id = 0x10)]
+    ReportMirrorMemoryDtcExtDataRecordByDtcNumberRequest(
+        ReportMirrorMemoryDtcExtDataRecordByDtcNumberRequest,
+    ),
+    #[frame(id = 0x11)]
+    ReportNumberOfMirrorMemoryDtcByStatusMaskRequest(
+        ReportNumberOfMirrorMemoryDtcByStatusMaskRequest,
+    ),
+    #[frame(id = 0x12)]
+    ReportNumberOfEmissionsObdDtcByStatusMaskRequest(
+        ReportNumberOfEmissionsObdDtcByStatusMaskRequest,
+    ),
+    #[frame(id = 0x13)]
+    ReportEmissionsObdDtcByStatusMaskRequest(ReportEmissionsObdDtcByStatusMaskRequest),
     #[frame(id = 0x14)]
     ReportDtcFaultDetectionCounterRequest(ReportDtcFaultDetectionCounterRequest),
     #[frame(id = 0x15)]
@@ -165,6 +185,47 @@ pub struct ReportMostRecentTestFailedDtcRequest {}
 #[frame(error = UdsError)]
 pub struct ReportMostRecentConfirmedDtcRequest {}
 
+/// Report type 0x0F. Layout NOT VERIFIED: modelled on `ReportDtcByStatusMaskRequest`.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, FrameCodec)]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
+#[frame(error = UdsError)]
+pub struct ReportMirrorMemoryDtcByStatusMaskRequest {
+    pub dtc_status_mask: DtcStatusMask,
+}
+
+/// Report type 0x10. Layout NOT VERIFIED: modelled on `ReportDtcExtDataRecordByDtcNumberRequest`.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, FrameCodec)]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
+#[frame(error = UdsError)]
+pub struct ReportMirrorMemoryDtcExtDataRecordByDtcNumberRequest {
+    pub dtc_mask_record: [u8; 3],
+    pub dtc_ext_data_record_number: DtcExtendedDataRecordNumber,
+}
+
+/// Report type 0x11. Layout NOT VERIFIED: modelled on `ReportNumberOfDtcByStatusMaskRequest`.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, FrameCodec)]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
+#[frame(error = UdsError)]
+pub struct ReportNumberOfMirrorMemoryDtcByStatusMaskRequest {
+    pub dtc_status_mask: DtcStatusMask,
+}
+
+/// Report type 0x12. Layout NOT VERIFIED: modelled on `ReportNumberOfDtcByStatusMaskRequest`.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, FrameCodec)]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
+#[frame(error = UdsError)]
+pub struct ReportNumberOfEmissionsObdDtcByStatusMaskRequest {
+    pub dtc_status_mask: DtcStatusMask,
+}
+
+/// Report type 0x13. Layout NOT VERIFIED: modelled on `ReportDtcByStatusMaskRequest`.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, FrameCodec)]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
+#[frame(error = UdsError)]
+pub struct ReportEmissionsObdDtcByStatusMaskRequest {
+    pub dtc_status_mask: DtcStatusMask,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, FrameCodec)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
 #[frame(error = UdsError)]
@@ -272,6 +333,16 @@ pub enum ReportType {
     ReportMostRecentTestFailedDtc,
     #[frame(id = 0x0E)]
     ReportMostRecentConfirmedDtc,
+    #[frame(id = 0x0F)]
+    ReportMirrorMemoryDtcByStatusMask,
+    #[frame(id = 0x10)]
+    ReportMirrorMemoryDtcExtDataRecordByDtcNumber,
+    #[frame(id = 0x11)]
+    ReportNumberOfMirrorMemoryDtcByStatusMask,
+    #[frame(id = 0x12)]
+    ReportNumberOfEmissionsObdDtcByStatusMask,
+    #[frame(id = 0x13)]
+    ReportEmissionsObdDtcByStatusMask,
     #[frame(id = 0x14)]
     ReportDtcFaultDetectionCounter,
     #[frame(id = 0x15)]
@@ -290,6 +361,8 @@ pub enum ReportType {
     ReportWwhObdDtcByMaskRecord,
     #[frame(id = 0x55)]
     ReportWwhObdDtcWithPermanentStatus,
+    #[frame(id = 0x56)]
+    ReportDtcInformationByDtcReadinessGroupIdentifier,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, FrameCodec)]
@@ -324,6 +397,24 @@ pub enum ReadDtcInformationResponse<'a> {
     ReportMostRecentTestFailedDtcResponse(ReportMostRecentTestFailedDtcResponse<'a>),
     #[frame(id = 0x0E)]
     ReportMostRecentConfirmedDtcResponse(ReportMostRecentConfirmedDtcResponse<'a>),
+    // Response layouts for 0x0F to 0x13 are NOT VERIFIED: each repeats the layout of the
+    // report type it is modelled on (see the request types).
+    #[frame(id = 0x0F)]
+    ReportMirrorMemoryDtcByStatusMaskResponse(ReportMirrorMemoryDtcByStatusMaskResponse<'a>),
+    #[frame(id = 0x10)]
+    ReportMirrorMemoryDtcExtDataRecordByDtcNumberResponse(
+        ReportMirrorMemoryDtcExtDataRecordByDtcNumberResponse<'a>,
+    ),
+    #[frame(id = 0x11)]
+    ReportNumberOfMirrorMemoryDtcByStatusMaskResponse(
+        ReportNumberOfMirrorMemoryDtcByStatusMaskResponse,
+    ),
+    #[frame(id = 0x12)]
+    ReportNumberOfEmissionsObdDtcByStatusMaskResponse(
+        ReportNumberOfEmissionsObdDtcByStatusMaskResponse,
+    ),
+    #[frame(id = 0x13)]
+    ReportEmissionsObdDtcByStatusMaskResponse(ReportEmissionsObdDtcByStatusMaskResponse<'a>),
     #[frame(id = 0x14)]
     ReportDtcFaultDetectionCounterResponse(ReportDtcFaultDetectionCounterResponse<'a>),
     #[frame(id = 0x15)]
@@ -359,6 +450,53 @@ pub struct ReportNumberOfDtcByStatusMaskResponse {
     pub dtc_status_availability_mask: DtcStatus,
     pub dtc_format_identifier: DtcFormatIdentifier,
     pub dtc_count: [u8; 2],
+}
+
+/// Report type 0x0F response. NOT VERIFIED: modelled on `ReportDtcByStatusMaskResponse`.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, FrameCodec)]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
+#[frame(error = UdsError)]
+pub struct ReportMirrorMemoryDtcByStatusMaskResponse<'a> {
+    pub dtc_status_availability_mask: DtcStatus,
+    pub dtc_and_status_record: FrameIter<'a, DtcAndStatusRecord>,
+}
+
+/// Report type 0x10 response. NOT VERIFIED: modelled on `ReportDtcExtDataRecordByDtcNumberResponse`.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, FrameCodec)]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
+#[frame(error = UdsError)]
+pub struct ReportMirrorMemoryDtcExtDataRecordByDtcNumberResponse<'a> {
+    pub dtc_and_status_record: DtcAndStatusRecord,
+    pub dtc_ext_data_records: FrameIter<'a, DtcExtDataRecord<'a>>,
+}
+
+/// Report type 0x11 response. NOT VERIFIED: modelled on `ReportNumberOfDtcByStatusMaskResponse`.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, FrameCodec)]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
+#[frame(error = UdsError)]
+pub struct ReportNumberOfMirrorMemoryDtcByStatusMaskResponse {
+    pub dtc_status_availability_mask: DtcStatus,
+    pub dtc_format_identifier: DtcFormatIdentifier,
+    pub dtc_count: [u8; 2],
+}
+
+/// Report type 0x12 response. NOT VERIFIED: modelled on `ReportNumberOfDtcByStatusMaskResponse`.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, FrameCodec)]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
+#[frame(error = UdsError)]
+pub struct ReportNumberOfEmissionsObdDtcByStatusMaskResponse {
+    pub dtc_status_availability_mask: DtcStatus,
+    pub dtc_format_identifier: DtcFormatIdentifier,
+    pub dtc_count: [u8; 2],
+}
+
+/// Report type 0x13 response. NOT VERIFIED: modelled on `ReportDtcByStatusMaskResponse`.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, FrameCodec)]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
+#[frame(error = UdsError)]
+pub struct ReportEmissionsObdDtcByStatusMaskResponse<'a> {
+    pub dtc_status_availability_mask: DtcStatus,
+    pub dtc_and_status_record: FrameIter<'a, DtcAndStatusRecord>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, FrameCodec)]

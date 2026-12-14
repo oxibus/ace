@@ -1784,11 +1784,6 @@ where
                 return self.nrc(src, 0x19, H::Error::sub_function_not_supported(), now);
             }
             Ok(_) if cursor.is_empty() => {}
-            // shortcut: report types 0x0F to 0x13 have no codec variant and are refused as
-            // unsupported, upgrade when the codec and the handler can serve them.
-            Err(_) if (0x0F..=0x13).contains(&sub_function) => {
-                return self.nrc(src, 0x19, H::Error::sub_function_not_supported(), now);
-            }
             _ => {
                 return self.nrc(
                     src,
