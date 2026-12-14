@@ -57,6 +57,12 @@ pub enum IsoTpError {
     Can(CanError),
     /// The PCI bytes upper nibble does not match any known ISO-TP frame type.
     UnknownFrameType(u8),
+    /// N_As: the sender's frame was not confirmed on the bus in time.
+    TimeoutNAs,
+    /// N_Bs: no flow control arrived after the first frame or the end of a block.
+    TimeoutNBs,
+    /// N_Cr: the next consecutive frame did not arrive in time.
+    TimeoutNCr,
 }
 
 impl From<CanError> for IsoTpError {

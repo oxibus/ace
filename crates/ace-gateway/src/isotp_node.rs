@@ -288,7 +288,9 @@ impl<
                 .map_err(IsoTpNodeError::Segmenter)?
             {
                 SegmentResult::Complete => break,
-                SegmentResult::WaitForFlowControl => break,
+                SegmentResult::WaitForFlowControl | SegmentResult::WaitForSeparation { .. } => {
+                    break;
+                }
                 SegmentResult::Frame { len } => {
                     let mut frame: Vec<u8, ISOTP_MAX_FRAME> = Vec::new();
                     frame

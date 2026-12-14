@@ -438,7 +438,9 @@ where
                 SegmentResult::Complete => break,
                 // Waiting for FC from gateway resp_reassembler - stop here.
                 // FC arrives via handle_can_frame next tick.
-                SegmentResult::WaitForFlowControl => break,
+                SegmentResult::WaitForFlowControl | SegmentResult::WaitForSeparation { .. } => {
+                    break;
+                }
                 SegmentResult::Frame { len } => {
                     let mut frame: Vec<u8, CAN_MAX_FRAME> = Vec::new();
                     frame

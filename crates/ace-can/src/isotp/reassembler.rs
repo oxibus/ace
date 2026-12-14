@@ -1,3 +1,5 @@
+use ace_core::clock::{Duration, Instant};
+
 use crate::constants::NIBBLE_MASK;
 use crate::error::IsoTpError;
 use crate::isotp::address::IsoTpAddressingMode;
@@ -15,6 +17,12 @@ pub struct ReassemblerConfig {
     pub block_size: u8,
     /// Minimum separation time to advertise in flow control frames (ms).
     pub st_min: u8,
+    /// Byte used by [`Reassembler::pad`] to pad flow control frames. `None` (the default)
+    /// leaves them at their natural length.
+    pub padding: Option<u8>,
+    /// N_Cr: how long to wait for the next consecutive frame. ISO 15765-2 default 1000 ms.
+    /// Used only by [`Reassembler::feed_at`] and [`Reassembler::poll_timeout`].
+    pub n_cr: Duration,
 }
 
 impl ReassemblerConfig {
@@ -23,6 +31,8 @@ impl ReassemblerConfig {
             addressing_mode,
             block_size: 0,
             st_min: 0,
+            padding: None,
+            n_cr: Duration::from_millis(1_000),
         }
     }
 }
@@ -98,6 +108,8 @@ pub struct Reassembler<const MAX_FRAME: usize> {
     config: ReassemblerConfig,
     buf: [u8; MAX_FRAME],
     state: ReassemblerState,
+    /// N_Cr: the next consecutive frame must arrive by then. Set by `feed_at`.
+    cr_deadline: Option<Instant>,
 }
 
 impl<const MAX_FRAME: usize> Reassembler<MAX_FRAME> {
@@ -106,6 +118,7 @@ impl<const MAX_FRAME: usize> Reassembler<MAX_FRAME> {
             config,
             buf: [0u8; MAX_FRAME],
             state: ReassemblerState::Idle,
+            cr_deadline: None,
         }
     }
 
@@ -130,6 +143,56 @@ impl<const MAX_FRAME: usize> Reassembler<MAX_FRAME> {
 
     pub fn reset(&mut self) {
         self.state = ReassemblerState::Idle;
+        self.cr_deadline = None;
+    }
+
+    /// Fails with `TimeoutNCr` when the next consecutive frame is overdue, and ends the session.
+    ///
+    /// Expiry is `now >= deadline`. Only sessions fed with [`Self::feed_at`] have a deadline.
+    pub fn poll_timeout(&mut self, now: Instant) -> Result<(), IsoTpError> {
+        if self.cr_deadline.is_some_and(|d| now >= d) {
+            self.reset();
+            return Err(IsoTpError::TimeoutNCr);
+        }
+        Ok(())
+    }
+
+    /// Like [`Self::feed`], with the clock: a frame that arrives after the N_Cr deadline ends the
+    /// session with `TimeoutNCr`, and every first or consecutive frame restarts the timer.
+    pub fn feed_at(
+        &mut self,
+        pci_bytes: &[u8],
+        now: Instant,
+    ) -> Result<ReassembleResult, IsoTpError> {
+        self.poll_timeout(now)?;
+        let result = self.feed(pci_bytes);
+        self.cr_deadline = match self.state {
+            ReassemblerState::Active { .. } => Some(now + self.config.n_cr),
+            ReassemblerState::Idle => None,
+        };
+        result
+    }
+
+    /// Pads a flow control frame of `len` bytes in `frame` with the configured padding byte up to
+    /// the full classic frame length (8 bytes less the addressing prefix), and returns the new
+    /// length. With no padding configured, or a frame already that long, the length is unchanged.
+    ///
+    /// Call it on the frame buffer the caller built, before the address prefix is added.
+    pub fn pad(&self, frame: &mut [u8], len: usize) -> Result<usize, IsoTpError> {
+        let Some(byte) = self.config.padding else {
+            return Ok(len);
+        };
+        let target = 8 - self.config.addressing_mode.pci_offset();
+        if len >= target {
+            return Ok(len);
+        }
+        let Some(tail) = frame.get_mut(len..target) else {
+            return Err(IsoTpError::FrameTooShort {
+                actual: frame.len(),
+            });
+        };
+        tail.fill(byte);
+        Ok(target)
     }
 
     /// Returns the reassembled message bytes after a `Complete` result.
