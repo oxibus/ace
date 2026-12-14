@@ -2194,6 +2194,10 @@ where
             )
             .map_err(ServerError::Handler)?;
 
+        // The upload is open once the hook accepts, so TransferData (0x36) and
+        // RequestTransferExit (0x37) pass their sequence check, as after RequestDownload.
+        self.transfer = Some(0x01);
+
         self.pos(src, 0x35, &buf[..len], now)
     }
 

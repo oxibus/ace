@@ -142,6 +142,24 @@ impl ServerHandler for Probe {
         Ok(3)
     }
 
+    fn transfer_data(
+        &mut self,
+        _block_sequence_counter: u8,
+        _data: &[u8],
+        buf: &mut [u8],
+    ) -> Result<usize, Self::Error> {
+        buf[0] = 0xAA;
+        Ok(1)
+    }
+
+    fn request_transfer_exit(
+        &mut self,
+        _parameter_record: &[u8],
+        _buf: &mut [u8],
+    ) -> Result<usize, Self::Error> {
+        Ok(0)
+    }
+
     fn write_memory_by_address(
         &mut self,
         memory_address: &[u8],
@@ -380,6 +398,30 @@ fn request_upload_hands_the_format_address_and_size_to_the_hook_and_sends_its_re
             vec![0x00, 0x10]
         )]
     );
+}
+
+#[test]
+fn request_upload_opens_the_transfer_so_blocks_and_exit_follow() {
+    let seen = Log::default();
+    let mut s = server(probe(&seen), &[0x35, 0x36, 0x37]);
+
+    // Without an upload, a block is a sequence error.
+    expect_nrc(exchange(&mut s, &[0x36, 0x01]), 0x36, 0x24);
+
+    exchange(
+        &mut s,
+        &[0x35, 0x00, 0x24, 0x00, 0x00, 0x12, 0x34, 0x00, 0x10],
+    )
+    .expect("upload accepted");
+
+    let block = exchange(&mut s, &[0x36, 0x01]).expect("block response");
+    assert_eq!(block.as_slice(), &[0x76, 0x01, 0xAA]);
+
+    let exit = exchange(&mut s, &[0x37]).expect("exit response");
+    assert_eq!(exit.as_slice(), &[0x77]);
+
+    // The exit closes the transfer.
+    expect_nrc(exchange(&mut s, &[0x37]), 0x37, 0x24);
 }
 
 #[test]
