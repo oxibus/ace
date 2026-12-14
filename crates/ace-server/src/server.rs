@@ -9,7 +9,11 @@ use ace_core::storage::CapacityError;
 use ace_proto::uds::UdsFrame;
 use ace_uds::ext::UdsFrameExt;
 use ace_uds::message::ReadDtcInformationRequest;
+use ace_uds::message::ReadMemoryByAddressRequest;
+use ace_uds::message::RequestUploadRequest;
+use ace_uds::message::SecuredDataTransmissionRequest;
 use ace_uds::message::ServiceIdentifier;
+use ace_uds::message::WriteMemoryByAddressRequest;
 use ace_uds::message::service::UdsServiceRequest;
 use ace_uds::{UdsError, ValidationError};
 
@@ -596,6 +600,42 @@ where
 
             ServiceIdentifier::UdsServiceRequest(UdsServiceRequest::ControlDtcSetting) => {
                 self.on_control_dtc_setting(src, &frame, suppressed, now)
+            }
+
+            ServiceIdentifier::UdsServiceRequest(UdsServiceRequest::ReadMemoryByAddress) => {
+                self.on_read_memory_by_address(src, &frame, now)
+            }
+
+            ServiceIdentifier::UdsServiceRequest(
+                UdsServiceRequest::ReadScalingDataByIdentifier,
+            ) => self.on_read_scaling_data(src, &frame, now),
+
+            ServiceIdentifier::UdsServiceRequest(UdsServiceRequest::Authentication) => {
+                self.on_authentication(src, &frame, suppressed, now)
+            }
+
+            ServiceIdentifier::UdsServiceRequest(
+                UdsServiceRequest::DynamicallyDefineDataIdentifier,
+            ) => self.on_dynamically_define_data_identifier(src, &frame, now),
+
+            ServiceIdentifier::UdsServiceRequest(UdsServiceRequest::RequestUpload) => {
+                self.on_request_upload(src, &frame, now)
+            }
+
+            ServiceIdentifier::UdsServiceRequest(UdsServiceRequest::WriteMemoryByAddress) => {
+                self.on_write_memory_by_address(src, &frame, now)
+            }
+
+            ServiceIdentifier::UdsServiceRequest(UdsServiceRequest::SecuredDataTransmission) => {
+                self.on_secured_data_transmission(src, &frame, now)
+            }
+
+            ServiceIdentifier::UdsServiceRequest(UdsServiceRequest::ResponseOnEvent) => {
+                self.on_response_on_event(src, &frame, suppressed, now)
+            }
+
+            ServiceIdentifier::UdsServiceRequest(UdsServiceRequest::LinkControl) => {
+                self.on_link_control(src, &frame, suppressed, now)
             }
 
             _ => self.nrc_raw(src, sid_byte, H::Error::service_not_supported().into(), now),
@@ -1766,6 +1806,374 @@ where
             .map_err(ServerError::Handler)?;
 
         self.pos(src, 0x38, &buf[..len], now)
+    }
+
+    /// ReadMemoryByAddress (0x23).
+    ///
+    /// The typed codec splits the address and size. A truncated or trailing request is NRC 0x13.
+    /// The server reads no memory: the handler writes the data record.
+    fn on_read_memory_by_address(
+        &mut self,
+        src: &NodeAddress,
+        frame: &UdsFrame<'_>,
+        now: Instant,
+    ) -> Result<(), ServerError<H::Error>> {
+        let mut cursor = frame.payload();
+        let request = match ReadMemoryByAddressRequest::decode(&mut cursor) {
+            Ok(request) if cursor.is_empty() => request,
+            _ => {
+                return self.nrc(
+                    src,
+                    0x23,
+                    H::Error::incorrect_message_length_or_invalid_format(),
+                    now,
+                );
+            }
+        };
+
+        let mut buf = [0u8; MAX_FRAME];
+        let len = self
+            .handler
+            .read_memory_by_address(request.memory_address, request.memory_size, &mut buf)
+            .map_err(ServerError::Handler)?;
+
+        self.pos(src, 0x23, &buf[..len], now)
+    }
+
+    /// ReadScalingDataByIdentifier (0x24).
+    ///
+    /// The DID is checked as ReadDataByIdentifier (0x22) checks it: it must be readable in the
+    /// active session, and its security level must be unlocked. Both checks run before the
+    /// handler, so an undefined or secured DID never reaches it.
+    fn on_read_scaling_data(
+        &mut self,
+        src: &NodeAddress,
+        frame: &UdsFrame<'_>,
+        now: Instant,
+    ) -> Result<(), ServerError<H::Error>> {
+        let &[did_high, did_low] = frame.payload() else {
+            return self.nrc(
+                src,
+                0x24,
+                H::Error::incorrect_message_length_or_invalid_format(),
+                now,
+            );
+        };
+        let did = u16::from_be_bytes([did_high, did_low]);
+
+        if !self.config.did_readable(did, self.session.session_type) {
+            return self.nrc(src, 0x24, H::Error::request_out_of_range(), now);
+        }
+        let required_sec = self
+            .config
+            .find_did(did)
+            .map(|d| d.security_level)
+            .unwrap_or(0);
+        if let Err(nrc) = self.guard_security(required_sec) {
+            return self.nrc_raw(src, 0x24, nrc, now);
+        }
+
+        let mut buf = [0u8; MAX_FRAME];
+        let len = self
+            .handler
+            .read_scaling_data(did, &mut buf)
+            .map_err(ServerError::Handler)?;
+
+        let mut resp: Vec<u8, MAX_FRAME> = Vec::new();
+        if resp.extend_from_slice(&did.to_be_bytes()).is_err()
+            || resp.extend_from_slice(&buf[..len]).is_err()
+        {
+            return self.nrc_too_long(src, 0x24, now);
+        }
+        self.pos(src, 0x24, &resp, now)
+    }
+
+    /// Authentication (0x29).
+    ///
+    /// Sub-functions 0x00 to 0x08 are defined. A reserved one (0x09 to 0x7F) is NRC 0x12 here. The
+    /// handler gets the sub-function and the raw bytes after it, and the server echoes the
+    /// sub-function ahead of the handler's reply.
+    fn on_authentication(
+        &mut self,
+        src: &NodeAddress,
+        frame: &UdsFrame<'_>,
+        suppressed: bool,
+        now: Instant,
+    ) -> Result<(), ServerError<H::Error>> {
+        let Some(sub_function) = frame.sub_function_value() else {
+            return self.nrc(
+                src,
+                0x29,
+                H::Error::incorrect_message_length_or_invalid_format(),
+                now,
+            );
+        };
+        if sub_function > 0x08 {
+            return self.nrc(src, 0x29, H::Error::sub_function_not_supported(), now);
+        }
+        let data = frame.payload().get(1..).unwrap_or(&[]);
+
+        let mut buf = [0u8; MAX_FRAME];
+        let len = self
+            .handler
+            .authentication(sub_function, data, &mut buf)
+            .map_err(ServerError::Handler)?;
+
+        if suppressed {
+            return Ok(());
+        }
+
+        let mut resp: Vec<u8, MAX_FRAME> = Vec::new();
+        if resp.push(sub_function).is_err() || resp.extend_from_slice(&buf[..len]).is_err() {
+            return self.nrc_too_long(src, 0x29, now);
+        }
+        self.pos(src, 0x29, &resp, now)
+    }
+
+    /// DynamicallyDefineDataIdentifier (0x2C).
+    ///
+    /// Sub-functions 0x01 to 0x03 are defined. A reserved one (0x00 or 0x04 to 0x7F) is NRC 0x12.
+    /// The handler accepts or refuses the definition, and the server sends the positive response,
+    /// which echoes the sub-function and the DDID.
+    ///
+    /// shortcut: `has_sub_function` in ace-uds does not list 0x2C, so `frame.is_suppressed()`
+    /// is always false for it. The suppress bit is read from the first payload byte here. Remove
+    /// this when 0x2C is listed there.
+    fn on_dynamically_define_data_identifier(
+        &mut self,
+        src: &NodeAddress,
+        frame: &UdsFrame<'_>,
+        now: Instant,
+    ) -> Result<(), ServerError<H::Error>> {
+        let payload = frame.payload();
+        let Some(&first) = payload.first() else {
+            return self.nrc(
+                src,
+                0x2C,
+                H::Error::incorrect_message_length_or_invalid_format(),
+                now,
+            );
+        };
+        let suppressed = (first & 0x80) != 0;
+        let sub_function = first & 0x7F;
+        if !matches!(sub_function, 0x01..=0x03) {
+            return self.nrc(src, 0x2C, H::Error::sub_function_not_supported(), now);
+        }
+
+        let rest = payload.get(1..).unwrap_or(&[]);
+        if rest.len() < 2 {
+            return self.nrc(
+                src,
+                0x2C,
+                H::Error::incorrect_message_length_or_invalid_format(),
+                now,
+            );
+        }
+        let ddid = u16::from_be_bytes([rest[0], rest[1]]);
+
+        self.handler
+            .dynamically_define_data_identifier(sub_function, ddid, &rest[2..])
+            .map_err(ServerError::Handler)?;
+
+        if suppressed {
+            return Ok(());
+        }
+        self.pos(src, 0x2C, &[sub_function, rest[0], rest[1]], now)
+    }
+
+    /// RequestUpload (0x35).
+    ///
+    /// The typed codec splits the address and size. The server reads no memory: the handler
+    /// decides the whole reply, which the server sends after 0x75.
+    fn on_request_upload(
+        &mut self,
+        src: &NodeAddress,
+        frame: &UdsFrame<'_>,
+        now: Instant,
+    ) -> Result<(), ServerError<H::Error>> {
+        let mut cursor = frame.payload();
+        let request = match RequestUploadRequest::decode(&mut cursor) {
+            Ok(request) if cursor.is_empty() => request,
+            _ => {
+                return self.nrc(
+                    src,
+                    0x35,
+                    H::Error::incorrect_message_length_or_invalid_format(),
+                    now,
+                );
+            }
+        };
+
+        let mut buf = [0u8; MAX_FRAME];
+        let len = self
+            .handler
+            .request_upload(
+                request.data_format_identifier,
+                request.memory_address,
+                request.memory_size,
+                &mut buf,
+            )
+            .map_err(ServerError::Handler)?;
+
+        self.pos(src, 0x35, &buf[..len], now)
+    }
+
+    /// WriteMemoryByAddress (0x3D).
+    ///
+    /// The server writes no memory. The handler receives the address, the size and the data
+    /// record. The positive response echoes the address-and-length byte, the address and the size.
+    fn on_write_memory_by_address(
+        &mut self,
+        src: &NodeAddress,
+        frame: &UdsFrame<'_>,
+        now: Instant,
+    ) -> Result<(), ServerError<H::Error>> {
+        let mut cursor = frame.payload();
+        let request = match WriteMemoryByAddressRequest::decode(&mut cursor) {
+            Ok(request) => request,
+            Err(_) => {
+                return self.nrc(
+                    src,
+                    0x3D,
+                    H::Error::incorrect_message_length_or_invalid_format(),
+                    now,
+                );
+            }
+        };
+
+        self.handler
+            .write_memory_by_address(
+                request.memory_address,
+                request.memory_size,
+                request.data_record,
+            )
+            .map_err(ServerError::Handler)?;
+
+        let mut resp: Vec<u8, MAX_FRAME> = Vec::new();
+        if resp
+            .push(request.address_and_length_format_identifier)
+            .is_err()
+            || resp.extend_from_slice(request.memory_address).is_err()
+            || resp.extend_from_slice(request.memory_size).is_err()
+        {
+            return self.nrc_too_long(src, 0x3D, now);
+        }
+        self.pos(src, 0x3D, &resp, now)
+    }
+
+    /// SecuredDataTransmission (0x84).
+    ///
+    /// The typed codec checks the envelope's signature length, and a mismatch is NRC 0x13. The
+    /// handler gets the raw bytes after the SID and decides the whole reply, which the server
+    /// sends after 0xC4.
+    fn on_secured_data_transmission(
+        &mut self,
+        src: &NodeAddress,
+        frame: &UdsFrame<'_>,
+        now: Instant,
+    ) -> Result<(), ServerError<H::Error>> {
+        let payload = frame.payload();
+        let mut cursor = payload;
+        if SecuredDataTransmissionRequest::decode(&mut cursor).is_err() {
+            return self.nrc(
+                src,
+                0x84,
+                H::Error::incorrect_message_length_or_invalid_format(),
+                now,
+            );
+        }
+
+        let mut buf = [0u8; MAX_FRAME];
+        let len = self
+            .handler
+            .secured_data_transmission(payload, &mut buf)
+            .map_err(ServerError::Handler)?;
+
+        self.pos(src, 0x84, &buf[..len], now)
+    }
+
+    /// ResponseOnEvent (0x86).
+    ///
+    /// Bit 6 of the sub-function byte is the storeEvent flag, and bits 0 to 5 are the event type.
+    /// Types 0x02 and 0x0A to 0x3F are reserved (NRC 0x12). The positive response echoes the event
+    /// type without bit 6, and the handler writes the rest.
+    fn on_response_on_event(
+        &mut self,
+        src: &NodeAddress,
+        frame: &UdsFrame<'_>,
+        suppressed: bool,
+        now: Instant,
+    ) -> Result<(), ServerError<H::Error>> {
+        let Some(sub_function) = frame.sub_function_value() else {
+            return self.nrc(
+                src,
+                0x86,
+                H::Error::incorrect_message_length_or_invalid_format(),
+                now,
+            );
+        };
+        let event_type = sub_function & 0x3F;
+        if !matches!(event_type, 0x00 | 0x01 | 0x03..=0x09) {
+            return self.nrc(src, 0x86, H::Error::sub_function_not_supported(), now);
+        }
+        let data = frame.payload().get(1..).unwrap_or(&[]);
+
+        let mut buf = [0u8; MAX_FRAME];
+        let len = self
+            .handler
+            .response_on_event(sub_function, data, &mut buf)
+            .map_err(ServerError::Handler)?;
+
+        if suppressed {
+            return Ok(());
+        }
+
+        let mut resp: Vec<u8, MAX_FRAME> = Vec::new();
+        if resp.push(event_type).is_err() || resp.extend_from_slice(&buf[..len]).is_err() {
+            return self.nrc_too_long(src, 0x86, now);
+        }
+        self.pos(src, 0x86, &resp, now)
+    }
+
+    /// LinkControl (0x87).
+    ///
+    /// Types 0x01 to 0x03 and the manufacturer or supplier range 0x40 to 0x7E are accepted. Other
+    /// values are NRC 0x12. The positive response echoes the type, and the handler writes the rest.
+    fn on_link_control(
+        &mut self,
+        src: &NodeAddress,
+        frame: &UdsFrame<'_>,
+        suppressed: bool,
+        now: Instant,
+    ) -> Result<(), ServerError<H::Error>> {
+        let Some(link_control_type) = frame.sub_function_value() else {
+            return self.nrc(
+                src,
+                0x87,
+                H::Error::incorrect_message_length_or_invalid_format(),
+                now,
+            );
+        };
+        if !matches!(link_control_type, 0x01..=0x03 | 0x40..=0x7E) {
+            return self.nrc(src, 0x87, H::Error::sub_function_not_supported(), now);
+        }
+        let data = frame.payload().get(1..).unwrap_or(&[]);
+
+        let mut buf = [0u8; MAX_FRAME];
+        let len = self
+            .handler
+            .link_control(link_control_type, data, &mut buf)
+            .map_err(ServerError::Handler)?;
+
+        if suppressed {
+            return Ok(());
+        }
+
+        let mut resp: Vec<u8, MAX_FRAME> = Vec::new();
+        if resp.push(link_control_type).is_err() || resp.extend_from_slice(&buf[..len]).is_err() {
+            return self.nrc_too_long(src, 0x87, now);
+        }
+        self.pos(src, 0x87, &resp, now)
     }
 
     // endregion: Service handlers
