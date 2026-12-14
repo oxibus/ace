@@ -48,3 +48,6 @@ for crate in \
     cargo build -p "$crate" --no-default-features --features defmt --target "$TARGET" -j "$JOBS"
     cargo build -p "$crate" --no-default-features --features alloc,defmt --target "$TARGET" -j "$JOBS"
 done
+
+# The reference firmware must link no panic path (see ci/panic-check.sh).
+sh "$(dirname "$0")/panic-check.sh"
