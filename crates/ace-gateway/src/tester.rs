@@ -177,6 +177,11 @@ pub enum DoipConnectionPhase {
 
 // endregion: DoipConnectionPhase
 
+/// How long a connection waits for a RoutingActivationResponse before it fails.
+/// shortcut: fixed at 2 s and not configurable, move it into DoipConnectionConfig when a
+/// caller needs another window.
+const ROUTING_ACTIVATION_TIMEOUT: Duration = Duration::from_millis(2_000);
+
 // region: TargetState
 
 /// Per-ECU state within a single DoipConnection
@@ -312,6 +317,9 @@ pub struct DoipConnection<
     config: DoipConnectionConfig,
     phase: DoipConnectionPhase,
 
+    /// When the routing activation request stops waiting for a response.
+    activation_deadline: Option<Instant>,
+
     /// Logical address of this tester - set by parent DoipTester.
     tester_address: u16,
 
@@ -365,6 +373,7 @@ impl<
         Self {
             config,
             phase: DoipConnectionPhase::Disconnected,
+            activation_deadline: None,
             tester_address,
             targets: Vec::new(),
             outbox: Vec::new(),
@@ -434,8 +443,9 @@ impl<
         self.id()
     }
 
-    pub fn on_connected(&mut self, _now: Instant) -> Result<(), DoipTesterError> {
+    pub fn on_connected(&mut self, now: Instant) -> Result<(), DoipTesterError> {
         self.phase = DoipConnectionPhase::ActivationPending;
+        self.activation_deadline = Some(now + ROUTING_ACTIVATION_TIMEOUT);
         self.send_routing_activation()
     }
 
@@ -550,6 +560,15 @@ impl<
     /// it. Fallible for the same reason `UdsServer::tick` and `UdsClient::tick`
     /// are: a tick that cannot report failure can only drop it.
     pub fn tick(&mut self, now: Instant) -> Result<(), DoipTesterError> {
+        // A silent link never sends the activation response, so the wait ends here.
+        if self.phase == DoipConnectionPhase::ActivationPending
+            && self
+                .activation_deadline
+                .is_some_and(|deadline| now >= deadline)
+        {
+            self.on_timeout()?;
+        }
+
         let connection_id = self.connection_id();
 
         for target in self.targets.iter_mut() {
@@ -1035,20 +1054,23 @@ impl<
 
     // region: Node Profile Management
 
-    fn find_or_create_profile(&mut self, gateway_address: u16) -> &mut DoipNodeProfile {
-        if let Some(pos) = self
+    /// `None` when the table is full and `gateway_address` has no profile yet.
+    fn find_or_create_profile(&mut self, gateway_address: u16) -> Option<&mut DoipNodeProfile> {
+        let pos = match self
             .profiles
             .iter()
             .position(|(a, _)| *a == gateway_address)
         {
-            return &mut self.profiles[pos].1;
-        }
+            Some(pos) => pos,
+            None => {
+                self.profiles
+                    .push((gateway_address, DoipNodeProfile::default()))
+                    .ok()?;
+                self.profiles.len() - 1
+            }
+        };
 
-        let _ = self
-            .profiles
-            .push((gateway_address, DoipNodeProfile::default()));
-        let last = self.profiles.len() - 1;
-        &mut self.profiles[last].1
+        Some(&mut self.profiles[pos].1)
     }
 
     pub fn profile(&self, gateway_address: u16) -> Option<&DoipNodeProfile> {
@@ -1248,16 +1270,18 @@ impl<
         match payload_type {
             PayloadType::VehicleAnnouncementMessage => {
                 let mut cursor = payload_data;
-                if let Ok(msg) = VehicleAnnouncementMessage::decode(&mut cursor) {
-                    self.find_or_create_profile(gateway_address)
-                        .update_from_announcement(&msg);
+                if let Ok(msg) = VehicleAnnouncementMessage::decode(&mut cursor)
+                    && let Some(profile) = self.find_or_create_profile(gateway_address)
+                {
+                    profile.update_from_announcement(&msg);
                 }
             }
             PayloadType::EntityStatusResponse => {
                 let mut cursor = payload_data;
-                if let Ok(msg) = EntityStatusResponse::decode(&mut cursor) {
-                    self.find_or_create_profile(gateway_address)
-                        .update_from_entity_status(&msg);
+                if let Ok(msg) = EntityStatusResponse::decode(&mut cursor)
+                    && let Some(profile) = self.find_or_create_profile(gateway_address)
+                {
+                    profile.update_from_entity_status(&msg);
                 }
             }
             _ => {}
