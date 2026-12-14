@@ -135,6 +135,10 @@ pub struct DidConfig {
     /// Sessions in which this DID may be written. Empty = not writable.
     pub writable_in: &'static [u8],
 
+    /// Sessions in which InputOutputControlByIdentifier (0x2F) may act on this DID. Empty = not
+    /// IO-controllable. Independent of `writable_in`.
+    pub io_control_in: &'static [u8],
+
     /// Minimum security level to access this DID. 0 = no security.
     pub security_level: u8,
 
@@ -152,6 +156,7 @@ impl DidConfig {
             identifier,
             readable_in,
             writable_in: &[],
+            io_control_in: &[],
             security_level: 0,
             periodic: false,
             min_periodic_interval: Duration::from_millis(50),
@@ -167,6 +172,7 @@ impl DidConfig {
             identifier,
             readable_in,
             writable_in,
+            io_control_in: &[],
             security_level: 0,
             periodic: false,
             min_periodic_interval: Duration::from_millis(50),
@@ -176,6 +182,12 @@ impl DidConfig {
     pub const fn periodic(mut self, min_interval: Duration) -> Self {
         self.periodic = true;
         self.min_periodic_interval = min_interval;
+        self
+    }
+
+    /// Allows InputOutputControlByIdentifier (0x2F) on this DID in `sessions`.
+    pub const fn io_controllable(mut self, sessions: &'static [u8]) -> Self {
+        self.io_control_in = sessions;
         self
     }
 
@@ -351,6 +363,12 @@ impl<
     pub fn did_writable(&self, identifier: u16, session_type: u8) -> bool {
         self.find_did(identifier)
             .map(|s| s.writable_in.contains(&session_type))
+            .unwrap_or(false)
+    }
+
+    pub fn did_io_controllable(&self, identifier: u16, session_type: u8) -> bool {
+        self.find_did(identifier)
+            .map(|s| s.io_control_in.contains(&session_type))
             .unwrap_or(false)
     }
 

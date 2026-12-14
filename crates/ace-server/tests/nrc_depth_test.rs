@@ -142,7 +142,7 @@ type TestServer = UdsServer<
     MAX_OUTBOX,
     2,
     16,
-    6,
+    8,
     2,
     5_000,
     50,
@@ -180,9 +180,20 @@ fn server(secure_tester_present: bool) -> (TestServer, Rc<RefCell<Log>>) {
         .with_service(ServiceConfig::new(0x37, &[0x01, 0x02]))
         .with_service(ServiceConfig::new(0x38, &[0x01, 0x02]))
         .with_service(tester_present)
-        .with_did(DidConfig::read_write(0xF190, &[0x01, 0x02], &[0x01, 0x02]))
-        .with_did(DidConfig::read_write(0xF191, &[0x01, 0x02], &[0x01, 0x02]).secured(LEVEL))
-        .with_did(DidConfig::read_write(0xF192, &[0x01], &[0x02]))
+        .with_did(
+            DidConfig::read_write(0xF190, &[0x01, 0x02], &[0x01, 0x02])
+                .io_controllable(&[0x01, 0x02]),
+        )
+        .with_did(
+            DidConfig::read_write(0xF191, &[0x01, 0x02], &[0x01, 0x02])
+                .io_controllable(&[0x01, 0x02])
+                .secured(LEVEL),
+        )
+        .with_did(DidConfig::read_write(0xF192, &[0x01], &[0x02]).io_controllable(&[0x02]))
+        // Writable in the default session, but not IO-controllable.
+        .with_did(DidConfig::read_write(0xF193, &[0x01], &[0x01]))
+        // IO-controllable in the default session, but not writable.
+        .with_did(DidConfig::read_only(0xF194, &[0x01]).io_controllable(&[0x01]))
         .with_did(DidConfig::read_only(0xF290, &[0x01]).periodic(Duration::from_millis(50)))
         .with_did(DidConfig::read_only(0xF292, &[0x01]))
         .with_did(
@@ -350,13 +361,27 @@ fn io_control_refuses_an_unknown_did() {
     assert!(log.borrow().io_controls.is_empty());
 }
 
-/// Issue #12. An IO control on a DID the session cannot write is requestOutOfRange. DidConfig has no
-/// IO-control flag, so this reuses writable_in, as WriteDataByIdentifier does.
+/// An IO control on a DID that is not IO-controllable in the active session is
+/// requestOutOfRange. The DID's `io_control_in` decides, not `writable_in`.
 #[test]
-fn io_control_refuses_a_did_not_writable_in_the_session() {
+fn io_control_refuses_a_did_not_io_controllable_in_the_session() {
     let (mut s, log) = server(false);
+    // 0xF192 is IO-controllable only in session 0x02, and this is session 0x01.
     assert_nrc(&one(&mut s, &[0x2F, 0xF1, 0x92, 0x03, 0x01]), 0x2F, 0x31);
+    // 0xF193 is writable in this session, but has no IO-control entry.
+    assert_nrc(&one(&mut s, &[0x2F, 0xF1, 0x93, 0x03, 0x01]), 0x2F, 0x31);
     assert!(log.borrow().io_controls.is_empty());
+}
+
+/// IO control does not need the DID to be writable.
+#[test]
+fn io_control_does_not_need_a_writable_did() {
+    let (mut s, log) = server(false);
+    assert_eq!(
+        one(&mut s, &[0x2F, 0xF1, 0x94, 0x03, 0x01]),
+        [0x6F, 0xF1, 0x94, 0x03, 0xCC]
+    );
+    assert_eq!(log.borrow().io_controls, vec![0xF194]);
 }
 
 /// Issue #12. An IO control on a secured DID is securityAccessDenied until the level is unlocked.

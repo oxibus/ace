@@ -1918,10 +1918,12 @@ where
         let control_param = payload[2];
         let control_state = payload.get(3..).unwrap_or(&[]);
 
-        // shortcut: DidConfig has no IO-control flag, so the session check reuses writable_in as
-        // WriteDataByIdentifier does. Add an IO-control list when a DID must be writable but not
-        // IO-controllable, or the reverse.
-        if !self.config.did_writable(did, self.session.session_type) {
+        // The DID must list the active session in `io_control_in`. Writability is a separate
+        // question, answered by `writable_in` for WriteDataByIdentifier.
+        if !self
+            .config
+            .did_io_controllable(did, self.session.session_type)
+        {
             return self.nrc(src, 0x2F, H::Error::request_out_of_range(), now);
         }
         let required_sec = self
