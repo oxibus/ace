@@ -15,25 +15,25 @@ pub enum ServiceIdentifier {
     #[frame(id_pat = "0x01..=0x0F")]
     EmissionsSpecificServiceRequest(u8),
 
-    #[frame(id_pat = "0x10..=0x3E", decode_inner)]
+    #[frame(id_pat = "0x10..=0x3E | 0x84..=0x87", decode_inner)]
     UdsServiceRequest(UdsServiceRequest),
 
     #[frame(id_pat = "0x41..=0x4F")]
     EmissionsSpecificServicePositiveResponse(u8),
 
-    #[frame(id_pat = "0x50..=0x7E", decode_inner)]
+    #[frame(id_pat = "0x50..=0x7E | 0xC4..=0xC7", decode_inner)]
     UdsServiceResponse(UdsServiceResponse),
 
     #[frame(id = "0x7F")]
     NegativeResponse,
 
-    #[frame(id_pat = "0x84..=0x88")]
+    #[frame(id_pat = "0x88")]
     ServiceRequests(u8),
 
     #[frame(id_pat = "0xBA..=0xBE")]
     SystemSupplierServiceRequests(u8),
 
-    #[frame(id_pat = "0xC3..=0xC8")]
+    #[frame(id_pat = "0xC3 | 0xC8")]
     ServiceRequestsPositiveResponse(u8),
 
     #[frame(id_pat = "0xFA..=0xFE")]

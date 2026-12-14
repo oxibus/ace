@@ -1,14 +1,17 @@
 // region: Imports
 
 use ace_core::AddressMode;
+use ace_core::FrameRead;
 use ace_core::Vec;
 use ace_core::clock::{Duration, Instant};
 use ace_core::io::{InboundFrame, NodeAddress};
 use ace_core::storage::CapacityError;
 use ace_proto::uds::UdsFrame;
 use ace_uds::ext::UdsFrameExt;
+use ace_uds::message::ReadDtcInformationRequest;
 use ace_uds::message::ServiceIdentifier;
 use ace_uds::message::service::UdsServiceRequest;
+use ace_uds::{UdsError, ValidationError};
 
 use crate::config::{ServerConfig, SessionConfig, periodic};
 use crate::handler::ServerHandler;
@@ -72,6 +75,9 @@ struct SessionState {
     session_type: u8,
     last_rx: Instant,
     security_level: u8,
+    /// ControlDTCSetting (0x85) state. `true` means DTC setting is on, which is the power-on
+    /// state and the state the server returns to whenever the session returns to default.
+    dtc_setting_on: bool,
 }
 
 impl SessionState {
@@ -80,6 +86,7 @@ impl SessionState {
             session_type: 0x01,
             last_rx: Instant::ZERO,
             security_level: 0,
+            dtc_setting_on: true,
         }
     }
 
@@ -408,6 +415,15 @@ where
         self.session.security_level
     }
 
+    /// Whether DTC setting is on (`ControlDTCSetting` 0x85).
+    ///
+    /// On at power-on, and switched back on when the session returns to default, on an
+    /// S3 timeout and on an ECU reset. The application should stop recording new DTCs while
+    /// this is `false`.
+    pub fn dtc_setting_enabled(&self) -> bool {
+        self.session.dtc_setting_on
+    }
+
     /// Receives a raw UDS frame from `src`.
     ///
     /// Wraps the bytes in a [`UdsFrame`] and uses [`UdsFrameExt`] for
@@ -481,6 +497,20 @@ where
 
         // Validate frame has at minimum a SID byte
         if let Err(e) = frame.validate() {
+            // A request too short to hold its sub-function byte is a length error, and the
+            // tester has to be told: returning the codec error to the caller left it waiting
+            // out P2 for an answer that was never going to come. A SID the server does not
+            // offer is still `serviceNotSupported`, ahead of any length complaint.
+            if let UdsError::Validation(ValidationError::InvalidLength { actual, .. }) = &e
+                && *actual > 0
+            {
+                let sid_byte = data[0];
+                let nrc = match self.guard_service(sid_byte) {
+                    Err(nrc) => nrc,
+                    Ok(()) => H::Error::incorrect_message_length_or_invalid_format().into(),
+                };
+                return self.nrc_raw(src, sid_byte, nrc, now);
+            }
             return Err(ServerError::Codec(e));
         }
 
@@ -554,6 +584,18 @@ where
 
             ServiceIdentifier::UdsServiceRequest(UdsServiceRequest::RequestFileTransfer) => {
                 self.on_file_transfer(src, &frame, suppressed, now)
+            }
+
+            ServiceIdentifier::UdsServiceRequest(UdsServiceRequest::ClearDiagnosticInformation) => {
+                self.on_clear_dtc(src, &frame, now)
+            }
+
+            ServiceIdentifier::UdsServiceRequest(UdsServiceRequest::ReadDTCInformation) => {
+                self.on_read_dtc_information(src, &frame, suppressed, now)
+            }
+
+            ServiceIdentifier::UdsServiceRequest(UdsServiceRequest::ControlDtcSetting) => {
+                self.on_control_dtc_setting(src, &frame, suppressed, now)
             }
 
             _ => self.nrc_raw(src, sid_byte, H::Error::service_not_supported().into(), now),
@@ -635,6 +677,7 @@ where
         {
             self.session.session_type = 0x01;
             self.session.security_level = 0;
+            self.session.dtc_setting_on = true;
             self.security.clear_pending();
         }
     }
@@ -926,6 +969,10 @@ where
         self.session.session_type = session_type;
         self.session.security_level = 0;
         self.session.last_rx = now;
+        if session_type == 0x01 {
+            // ISO 14229-1: DTC setting is switched back on when the default session is entered.
+            self.session.dtc_setting_on = true;
+        }
         self.security.clear_pending();
 
         if suppressed {
@@ -998,6 +1045,7 @@ where
         // Ordered after the response so the answer reflects the request that was accepted.
         self.session.session_type = 0x01;
         self.session.security_level = 0;
+        self.session.dtc_setting_on = true;
         self.session.last_rx = now;
         self.security.clear_pending();
 
@@ -1376,6 +1424,153 @@ where
             return self.nrc_too_long(src, 0x31, now);
         }
         self.pos(src, 0x31, &resp, now)
+    }
+
+    /// ClearDiagnosticInformation (0x14).
+    ///
+    /// Request: `groupOfDTC` (3 bytes) and an optional `memorySelection` byte. The service has
+    /// no sub-function, so there is no suppress bit to honour.
+    fn on_clear_dtc(
+        &mut self,
+        src: &NodeAddress,
+        frame: &UdsFrame<'_>,
+        now: Instant,
+    ) -> Result<(), ServerError<H::Error>> {
+        let payload = frame.payload();
+        if payload.len() != 3 && payload.len() != 4 {
+            return self.nrc(
+                src,
+                0x14,
+                H::Error::incorrect_message_length_or_invalid_format(),
+                now,
+            );
+        }
+
+        let group_of_dtc = [payload[0], payload[1], payload[2]];
+        let memory_selection = payload.get(3).copied();
+
+        self.handler
+            .clear_dtc(group_of_dtc, memory_selection)
+            .map_err(ServerError::Handler)?;
+
+        self.pos(src, 0x14, &[], now)
+    }
+
+    /// ReadDTCInformation (0x19).
+    ///
+    /// The request is decoded with the typed codec, which makes the server, not each
+    /// application, answer the two protocol errors: a reserved report type is
+    /// `subFunctionNotSupported` (0x12), and a request whose length does not fit its report
+    /// type is `incorrectMessageLengthOrInvalidFormat` (0x13). The report itself comes from the
+    /// handler.
+    fn on_read_dtc_information(
+        &mut self,
+        src: &NodeAddress,
+        frame: &UdsFrame<'_>,
+        suppressed: bool,
+        now: Instant,
+    ) -> Result<(), ServerError<H::Error>> {
+        let payload = frame.payload();
+        let Some(&first) = payload.first() else {
+            return self.nrc(
+                src,
+                0x19,
+                H::Error::incorrect_message_length_or_invalid_format(),
+                now,
+            );
+        };
+
+        // The suppress bit is part of the sub-function byte on the wire but not part of the
+        // report type the codec decodes.
+        let sub_function = first & 0x7F;
+        let mut masked: Vec<u8, MAX_FRAME> = Vec::new();
+        if masked.push(sub_function).is_err() || masked.extend_from_slice(&payload[1..]).is_err() {
+            return self.nrc(
+                src,
+                0x19,
+                H::Error::incorrect_message_length_or_invalid_format(),
+                now,
+            );
+        }
+
+        let mut cursor: &[u8] = masked.as_slice();
+        match ReadDtcInformationRequest::decode(&mut cursor) {
+            Ok(ReadDtcInformationRequest::IsoSaeReserved(_)) => {
+                return self.nrc(src, 0x19, H::Error::sub_function_not_supported(), now);
+            }
+            Ok(_) if cursor.is_empty() => {}
+            _ => {
+                return self.nrc(
+                    src,
+                    0x19,
+                    H::Error::incorrect_message_length_or_invalid_format(),
+                    now,
+                );
+            }
+        }
+
+        let mut buf = [0u8; MAX_FRAME];
+        let len = self
+            .handler
+            .read_dtc_information(sub_function, &payload[1..], &mut buf)
+            .map_err(ServerError::Handler)?;
+
+        if suppressed {
+            return Ok(());
+        }
+
+        let mut resp: Vec<u8, MAX_FRAME> = Vec::new();
+        if resp.push(sub_function).is_err() || resp.extend_from_slice(&buf[..len]).is_err() {
+            return self.nrc_too_long(src, 0x19, now);
+        }
+        self.pos(src, 0x19, &resp, now)
+    }
+
+    /// ControlDTCSetting (0x85).
+    ///
+    /// The server owns the on/off state: it flips only after the handler accepts the change, so
+    /// a refusal leaves the setting as it was. Manufacturer and supplier specific types
+    /// (0x40 to 0x7E) go to the handler and leave the on/off state alone.
+    fn on_control_dtc_setting(
+        &mut self,
+        src: &NodeAddress,
+        frame: &UdsFrame<'_>,
+        suppressed: bool,
+        now: Instant,
+    ) -> Result<(), ServerError<H::Error>> {
+        let payload = frame.payload();
+        if payload.is_empty() {
+            return self.nrc(
+                src,
+                0x85,
+                H::Error::incorrect_message_length_or_invalid_format(),
+                now,
+            );
+        }
+
+        let setting_type = payload[0] & 0x7F;
+        let option_record = &payload[1..];
+
+        // 0x00, 0x03..=0x3F and 0x7F are reserved by ISO 14229-1.
+        if !matches!(setting_type, 0x01 | 0x02 | 0x40..=0x7E) {
+            return self.nrc(src, 0x85, H::Error::sub_function_not_supported(), now);
+        }
+
+        self.handler
+            .control_dtc_setting(setting_type, option_record)
+            .map_err(ServerError::Handler)?;
+
+        match setting_type {
+            0x01 => self.session.dtc_setting_on = true,
+            0x02 => self.session.dtc_setting_on = false,
+            _ => {}
+        }
+
+        if suppressed {
+            return Ok(());
+        }
+
+        self.pos(src, 0x85, &[setting_type], now)
     }
 
     fn on_communication_control(

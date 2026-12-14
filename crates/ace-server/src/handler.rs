@@ -153,6 +153,60 @@ pub trait ServerHandler {
         Err(Self::Error::service_not_supported())
     }
 
+    /// Clears stored diagnostic trouble codes.
+    ///
+    /// Called for `ClearDiagnosticInformation` (0x14). The server has already checked that the
+    /// request is 3 bytes (`group_of_dtc`), or 4 with a `memory_selection` byte, and answers
+    /// with a positive response when this returns `Ok`.
+    ///
+    /// `group_of_dtc` is the raw 3-byte group. `0xFFFFFF` means all DTCs. Return
+    /// `request_out_of_range` (NRC 0x31) for a group this ECU does not support.
+    fn clear_dtc(
+        &mut self,
+        _group_of_dtc: [u8; 3],
+        _memory_selection: Option<u8>,
+    ) -> Result<(), Self::Error> {
+        Err(Self::Error::service_not_supported())
+    }
+
+    /// Reads diagnostic trouble code information.
+    ///
+    /// Called for `ReadDTCInformation` (0x19). Before this is called the server has checked that
+    /// `sub_function` is a defined report type and that `parameters` has the length that report
+    /// type needs. Reserved report types are refused with NRC 0x12, and a wrong length with
+    /// NRC 0x13.
+    ///
+    /// `parameters` holds the request bytes after the sub-function, for example the status mask
+    /// or the DTC number. Write the response bytes that follow the sub-function (the response
+    /// begins with `[sub_function]`, which the server adds) into `buf`, and return how many.
+    fn read_dtc_information(
+        &mut self,
+        _sub_function: u8,
+        _parameters: &[u8],
+        _buf: &mut [u8],
+    ) -> Result<usize, Self::Error> {
+        Err(Self::Error::service_not_supported())
+    }
+
+    /// Switches DTC setting on or off.
+    ///
+    /// Called for `ControlDTCSetting` (0x85) after the server has checked the request length
+    /// and accepted the setting type, which is `0x01` (on) or `0x02` (off), or a
+    /// manufacturer or supplier specific value. The server tracks the on/off state itself (see
+    /// `UdsServer::dtc_setting_enabled`) and returns it to on when the session returns to the
+    /// default session. This hook lets the application act on the change, or refuse it.
+    ///
+    /// The default accepts every setting, because the state is kept by the server and many
+    /// ECUs need nothing else. Override it to refuse, for example with
+    /// `conditions_not_correct` (NRC 0x22).
+    fn control_dtc_setting(
+        &mut self,
+        _setting_type: u8,
+        _option_record: &[u8],
+    ) -> Result<(), Self::Error> {
+        Ok(())
+    }
+
     // endregion: Optional Hooks
 }
 
