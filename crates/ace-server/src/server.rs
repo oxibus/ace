@@ -71,6 +71,11 @@ struct PendingRequest {
 
     /// When another `0x78` is due if the work has still not finished.
     deadline: Instant,
+
+    /// The transfer state to commit if this request completes successfully, set by a transfer
+    /// step the handler answered with `0x78`. `None` for every other request. A failure leaves
+    /// the transfer state as it was.
+    transfer_after: Option<Option<u8>>,
 }
 
 // endregion: PendingRequest
@@ -854,8 +859,9 @@ where
     /// Answers a transfer step (RequestDownload, TransferData, RequestTransferExit) that the
     /// handler refused.
     ///
-    /// A `0x78` from the handler means the step was accepted and will finish later, so the
-    /// transfer state moves to `counter_after` now. Any other refusal leaves the state as it was.
+    /// A `0x78` from the handler means the step was accepted and will finish later. The transfer
+    /// state moves to `counter_after` only when the pending request completes successfully
+    /// ([`Self::complete_pending`]). A failure, or any other refusal, leaves the state as it was.
     fn refuse_transfer_step(
         &mut self,
         dst: &NodeAddress,
@@ -867,8 +873,7 @@ where
         let nrc_byte: u8 = error.into();
         let pending: u8 = H::Error::response_pending().into();
         if nrc_byte == pending {
-            self.transfer = counter_after;
-            return self.begin_pending(dst, request_sid, now);
+            return self.begin_pending(dst, request_sid, Some(counter_after), now);
         }
         self.nrc_raw(dst, request_sid, nrc_byte, now)
     }
@@ -886,7 +891,7 @@ where
         // was accepted and is still being worked on, so instead of terminating the exchange
         // the server records the obligation to finish it.
         if nrc_byte == H::Error::response_pending().into() {
-            return self.begin_pending(dst, request_sid, _now);
+            return self.begin_pending(dst, request_sid, None, _now);
         }
 
         self.nrc_raw(dst, request_sid, nrc_byte, _now)
@@ -905,12 +910,14 @@ where
         &mut self,
         dst: &NodeAddress,
         request_sid: u8,
+        transfer_after: Option<Option<u8>>,
         now: Instant,
     ) -> Result<(), ServerError<H::Error>> {
         self.pending = Some(PendingRequest {
             dst: dst.clone(),
             sid: request_sid,
             deadline: now + self.p2_extended(),
+            transfer_after,
         });
 
         // Sent unconditionally. ISO 14229-1: once this NRC is used the server shall always
@@ -940,6 +947,10 @@ where
         let Some(pending) = self.pending.take() else {
             return Err(ServerError::NoPendingRequest);
         };
+
+        if let Some(counter) = pending.transfer_after {
+            self.transfer = counter;
+        }
 
         self.pos(&pending.dst, pending.sid, payload, now)
     }

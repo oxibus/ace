@@ -971,3 +971,96 @@ fn a_refused_reset_records_nothing() {
 }
 
 // endregion: Two-phase ECU reset
+
+// region: A deferred transfer step commits its counter only when it succeeds
+
+/// Answers the first TransferData with `0x78` while `defer` is set.
+struct Deferring {
+    defer: Rc<std::cell::Cell<bool>>,
+}
+
+impl ServerHandler for Deferring {
+    type Error = BuiltinNrc;
+
+    fn read_did(&self, _did: u16, _buf: &mut [u8]) -> Result<usize, Self::Error> {
+        Err(BuiltinNrc::RequestOutOfRange)
+    }
+
+    fn write_did(&mut self, _did: u16, _data: &[u8]) -> Result<(), Self::Error> {
+        Err(BuiltinNrc::RequestOutOfRange)
+    }
+
+    fn ecu_reset(&mut self, _reset_type: u8) -> Result<(), Self::Error> {
+        Ok(())
+    }
+
+    fn request_download(
+        &mut self,
+        _memory_address: &[u8],
+        _memory_size: &[u8],
+        _compression_method: u8,
+        _encrypting_method: u8,
+        _buf: &mut [u8],
+    ) -> Result<usize, Self::Error> {
+        Ok(0)
+    }
+
+    fn transfer_data(
+        &mut self,
+        _block_sequence_counter: u8,
+        _data: &[u8],
+        _buf: &mut [u8],
+    ) -> Result<usize, Self::Error> {
+        if self.defer.replace(false) {
+            Err(BuiltinNrc::ResponsePending)
+        } else {
+            Ok(0)
+        }
+    }
+}
+
+fn deferring_server() -> (Server<Deferring>, Rc<std::cell::Cell<bool>>) {
+    let defer = Rc::new(std::cell::Cell::new(true));
+    let mut s = server(
+        Deferring {
+            defer: Rc::clone(&defer),
+        },
+        &[0x34, 0x36, 0x37],
+    );
+    exchange(&mut s, &[0x34, 0x00, 0x11, 0x10, 0x10]).expect("download accepted");
+    (s, defer)
+}
+
+#[test]
+fn a_deferred_block_that_fails_leaves_the_counter_unchanged() {
+    let (mut s, _) = deferring_server();
+
+    expect_nrc(exchange(&mut s, &[0x36, 0x01, 0xAA]), 0x36, 0x78);
+    assert!(s.has_pending_request());
+    s.fail_pending(BuiltinNrc::GeneralProgrammingFailure, Instant::ZERO)
+        .expect("failure sent");
+    let mut sent: Vec<(NodeAddress, Vec<u8, MAX_FRAME>), MAX_OUTBOX> = Vec::new();
+    s.drain_outbox(&mut sent).expect("drained");
+    assert_eq!(sent[0].1.as_slice(), &[0x7F, 0x36, 0x72]);
+
+    // Block 1 was never accepted, so block 1 is still the next one.
+    let again = exchange(&mut s, &[0x36, 0x01, 0xAA]).expect("block accepted");
+    assert_eq!(again.as_slice(), &[0x76, 0x01]);
+}
+
+#[test]
+fn a_deferred_block_that_completes_advances_the_counter() {
+    let (mut s, _) = deferring_server();
+
+    expect_nrc(exchange(&mut s, &[0x36, 0x01, 0xAA]), 0x36, 0x78);
+    s.complete_pending(&[0x01], Instant::ZERO)
+        .expect("completed");
+    let mut sent: Vec<(NodeAddress, Vec<u8, MAX_FRAME>), MAX_OUTBOX> = Vec::new();
+    s.drain_outbox(&mut sent).expect("drained");
+    assert_eq!(sent[0].1.as_slice(), &[0x76, 0x01]);
+
+    let next = exchange(&mut s, &[0x36, 0x02, 0xAA]).expect("block accepted");
+    assert_eq!(next.as_slice(), &[0x76, 0x02]);
+}
+
+// endregion: A deferred transfer step commits its counter only when it succeeds
