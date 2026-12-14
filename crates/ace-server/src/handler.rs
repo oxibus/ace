@@ -49,6 +49,10 @@ pub trait ServerHandler {
     /// Called for `EcuReset` (0x11). Reset Types: 0x01 Hard Reset, 0x02 KeyOffOnReset, 0x03
     /// SoftReset. The server sends the positive response after this hook accepts the reset. A
     /// refused reset is sent as the NRC the hook returns.
+    ///
+    /// The hook must not reset the device before it returns. The server is sans-IO: it only
+    /// queues the positive response in the outbox, and nothing has been sent when this hook runs.
+    /// Record the request here, and reset after the application has drained the outbox.
     fn ecu_reset(&mut self, reset_type: u8) -> Result<(), Self::Error>;
 
     // endregion: Required Hooks
