@@ -14,7 +14,7 @@ categories = ["development-tools", "network-programming", "automotive"]
 [features]
 default = []
 alloc = ["ace-core/alloc"]
-std = ["alloc", "heapless/defmt", "ace-core/std"]
+std = ["alloc", "ace-core/std"]
 defmt = ["dep:defmt", "heapless/defmt", "ace-core/defmt"]
 
 [dependencies]
