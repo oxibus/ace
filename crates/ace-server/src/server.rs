@@ -386,6 +386,10 @@ pub struct UdsServer<
     /// `handle` call answers rather than falling silent.
     inbound: AddressMode,
     outbox: Vec<(NodeAddress, Vec<u8, MAX_FRAME>), MAX_OUTBOX>,
+
+    /// Idle time after which an unlocked security level is locked again, in any session.
+    /// `None` (the default) relies on S3 alone. See [`Self::with_security_timeout`].
+    security_timeout: Option<Duration>,
 }
 
 // Written by hand, not derived. The derive would need `H: Format` and `S: Format`, which every
@@ -500,7 +504,22 @@ where
             pending: None,
             inbound: AddressMode::Physical,
             outbox: Vec::new(),
+            security_timeout: None,
         }
+    }
+
+    /// Locks an unlocked security level again after `timeout` without a request.
+    ///
+    /// S3 relocks security only together with the session, and S3 does not run in the default
+    /// session, so a level unlocked in the default session otherwise stays unlocked until the
+    /// next reset. With this set, [`Self::tick`] relocks security after `timeout` without a
+    /// request, in any session; the session itself is unchanged. Every request restarts the
+    /// timer, including a functionally addressed TesterPresent; it never fires while a pending
+    /// (`0x78`) request is outstanding. A seed that is still unanswered when the timer runs out
+    /// is discarded too. Off by default.
+    pub fn with_security_timeout(mut self, timeout: Duration) -> Self {
+        self.security_timeout = Some(timeout);
+        self
     }
 
     // region: SimNode surface
@@ -755,6 +774,7 @@ where
     /// Advances internal timers - S3 watchdog and periodic DID scheduling.
     pub fn tick(&mut self, now: Instant) -> Result<(), ServerError<H::Error>> {
         self.check_s3(now);
+        self.check_security_timeout(now);
         self.refresh_pending(now)?;
         self.dispatch_periodic(now)
     }
@@ -847,6 +867,23 @@ where
             self.session.dtc_setting_on = true;
             self.security.clear_pending();
             self.transfer = None;
+        }
+    }
+
+    /// Relocks security after the configured idle time ([`Self::with_security_timeout`]).
+    fn check_security_timeout(&mut self, now: Instant) {
+        let Some(timeout) = self.security_timeout else {
+            return;
+        };
+        if self.session.security_level == 0 || self.pending.is_some() {
+            return;
+        }
+        if let Some(elapsed) = now.checked_duration_since(self.session.last_rx)
+            && elapsed > timeout
+        {
+            // A seed request restarted the timer, so a seed still unanswered now was abandoned.
+            self.session.security_level = 0;
+            self.security.clear_pending();
         }
     }
 
