@@ -224,6 +224,9 @@ impl<const MAX_FRAME: usize> Reassembler<MAX_FRAME> {
         self.poll_timeout(now)?;
         let result = self.feed(pci_bytes);
         self.cr_deadline = match self.state {
+            // A rejected frame is not the awaited consecutive frame: keep the running N_Cr, so
+            // invalid traffic cannot hold a reception open forever.
+            ReassemblerState::Active { .. } if result.is_err() => self.cr_deadline,
             ReassemblerState::Active { .. } => Some(now + self.config.n_cr),
             ReassemblerState::Idle => None,
         };

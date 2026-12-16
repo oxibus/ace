@@ -3,6 +3,7 @@
 use ace_can::IsoTpError;
 use ace_can::isotp::address::IsoTpAddressingMode;
 use ace_can::isotp::reassembler::{ReassembleResult, Reassembler, ReassemblerConfig};
+use ace_core::clock::{Duration, Instant};
 
 fn reassembler(mode: IsoTpAddressingMode, strict: bool) -> Reassembler<64> {
     Reassembler::new(ReassemblerConfig::new(mode)).with_strict_classic_dlc(strict)
@@ -118,6 +119,25 @@ fn a_refused_frame_leaves_the_reception_in_progress() {
         Ok(ReassembleResult::Complete { len: 10 })
     );
     assert_eq!(r.message(10), Some(&[1, 2, 3, 4, 5, 6, 7, 8, 9, 10][..]));
+}
+
+#[test]
+fn a_refused_frame_does_not_restart_n_cr() {
+    let at = |ms| Instant::ZERO + Duration::from_millis(ms);
+    let config = ReassemblerConfig {
+        n_cr: Duration::from_millis(100),
+        ..ReassemblerConfig::new(IsoTpAddressingMode::Normal)
+    };
+    let mut r = Reassembler::<64>::new(config).with_strict_classic_dlc(true);
+    assert!(matches!(
+        r.feed_at(&[0x10, 0x0A, 1, 2, 3, 4, 5, 6], at(0)),
+        Ok(ReassembleResult::FlowControl { .. })
+    ));
+    assert_eq!(
+        r.feed_at(&[0x00, 0x01, 0xFF], at(90)),
+        Err(IsoTpError::InvalidLength)
+    );
+    assert_eq!(r.poll_timeout(at(100)), Err(IsoTpError::TimeoutNCr));
 }
 
 #[test]
