@@ -516,7 +516,7 @@ where
     /// request, in any session; the session itself is unchanged. Every request restarts the
     /// timer, including a functionally addressed TesterPresent; it never fires while a pending
     /// (`0x78`) request is outstanding. A seed that is still unanswered when the timer runs out
-    /// is discarded too. Off by default.
+    /// is discarded too, and periodic subscriptions to secured DIDs end. Off by default.
     pub fn with_security_timeout(mut self, timeout: Duration) -> Self {
         self.security_timeout = Some(timeout);
         self
@@ -875,7 +875,9 @@ where
         let Some(timeout) = self.security_timeout else {
             return;
         };
-        if self.session.security_level == 0 || self.pending.is_some() {
+        // A seed requested while locked must expire too, so an idle lock with a seed is not skipped.
+        let idle = self.session.security_level == 0 && self.security.pending_seed.is_empty();
+        if idle || self.pending.is_some() {
             return;
         }
         if let Some(elapsed) = now.checked_duration_since(self.session.last_rx)
@@ -884,6 +886,11 @@ where
             // A seed request restarted the timer, so a seed still unanswered now was abandoned.
             self.session.security_level = 0;
             self.security.clear_pending();
+            // Periodic dispatch does not recheck security, so secured subscriptions end here.
+            let config = &self.config;
+            self.periodic
+                .entries
+                .retain(|e| config.find_did(e.did).is_none_or(|d| d.security_level == 0));
         }
     }
 

@@ -34,9 +34,14 @@ struct Handler;
 impl ServerHandler for Handler {
     type Error = BuiltinNrc;
 
-    fn read_did(&self, _did: u16, _buf: &mut [u8]) -> Result<usize, Self::Error> {
-        // Every read is long-running.
-        Err(BuiltinNrc::ResponsePending)
+    fn read_did(&self, did: u16, buf: &mut [u8]) -> Result<usize, Self::Error> {
+        // 0xF190 is long-running; the periodic DIDs answer at once.
+        if did == 0xF190 {
+            return Err(BuiltinNrc::ResponsePending);
+        }
+        let first = buf.first_mut().ok_or(BuiltinNrc::ResponseTooLong)?;
+        *first = 0x11;
+        Ok(1)
     }
 
     fn write_did(&mut self, _did: u16, _data: &[u8]) -> Result<(), Self::Error> {
@@ -69,8 +74,8 @@ type TestServer = UdsServer<
     MAX_FRAME,
     MAX_OUTBOX,
     4,
-    6,
-    1,
+    7,
+    3,
     2,
     S3_MS,
     50,
@@ -78,7 +83,7 @@ type TestServer = UdsServer<
     10_000,
     3,
     4,
-    1,
+    2,
     Handler,
     Provider,
 >;
@@ -113,7 +118,14 @@ fn server() -> TestServer {
         .with_service(ServiceConfig::new(0x27, SESSIONS))
         .with_service(ServiceConfig::new(0x3E, SESSIONS))
         .with_service(ServiceConfig::new(0x85, SESSIONS))
+        .with_service(ServiceConfig::new(0x2A, SESSIONS))
         .with_did(DidConfig::read_only(0xF190, SESSIONS))
+        .with_did(
+            DidConfig::read_only(0xF201, SESSIONS)
+                .periodic(Duration::ZERO)
+                .secured(LEVEL),
+        )
+        .with_did(DidConfig::read_only(0xF202, SESSIONS).periodic(Duration::ZERO))
         .with_security_level(level(LEVEL))
         .with_security_level(level(OTHER_LEVEL));
 
@@ -228,6 +240,44 @@ fn an_abandoned_seed_does_not_block_the_relock() {
         &[0x7F, 0x27, 0x24],
         "the abandoned seed is gone: requestSequenceError"
     );
+}
+
+/// A seed requested while still locked also expires, so a late key is a sequence error.
+#[test]
+fn a_seed_requested_while_locked_expires() {
+    const TIMEOUT_MS: u64 = 2_000;
+    let mut s = server().with_security_timeout(Duration::from_millis(TIMEOUT_MS));
+    send(&mut s, PHYSICAL, &[0x27, LEVEL], ms(0));
+    assert_eq!(out(&mut s)[0].1.as_slice(), &[0x67, LEVEL, 0xAA]);
+
+    s.tick(ms(TIMEOUT_MS + 1)).expect("tick");
+    send(
+        &mut s,
+        PHYSICAL,
+        &[0x27, LEVEL + 1, 0x55],
+        ms(TIMEOUT_MS + 2),
+    );
+    assert_eq!(out(&mut s)[0].1.as_slice(), &[0x7F, 0x27, 0x24]);
+    assert_eq!(s.security_level(), 0);
+}
+
+/// The relock ends periodic subscriptions to secured DIDs; unsecured ones keep streaming.
+#[test]
+fn the_relock_cancels_secured_periodic_subscriptions() {
+    const TIMEOUT_MS: u64 = 1_000;
+    let mut s = server().with_security_timeout(Duration::from_millis(TIMEOUT_MS));
+    unlock(&mut s, ms(0));
+    send(&mut s, PHYSICAL, &[0x2A, 0x01, 0x01, 0x02], ms(0));
+    assert_eq!(out(&mut s)[0].1.as_slice(), &[0x6A, 0x01]);
+
+    s.tick(ms(TIMEOUT_MS + 1)).expect("tick");
+    assert_eq!(s.security_level(), 0, "relocked");
+
+    // Slow rate: the first periodic data is due 2 s after the subscription.
+    s.tick(ms(2_000)).expect("tick");
+    let sent = out(&mut s);
+    assert_eq!(sent.len(), 1, "only the unsecured DID is sent");
+    assert_eq!(sent[0].1.as_slice(), &[0x02, 0x11]);
 }
 
 /// In a non-default session the security timeout also applies; S3 still drops the session.
