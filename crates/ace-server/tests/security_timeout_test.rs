@@ -1,7 +1,7 @@
 //! The optional security relock.
 //!
 //! A security level unlocked in the default session - where S3 does not run - stayed unlocked
-//! until the next reset. `with_security_timeout` relocks security after an idle period, in any
+//! until the next reset. `ServerConfig::with_security_timeout` relocks security after an idle period, in any
 //! session.
 
 use ace_core::Vec;
@@ -107,7 +107,7 @@ fn level(level: u8) -> SecurityLevelConfig {
     }
 }
 
-fn server() -> TestServer {
+fn server_with(security_timeout: Option<Duration>) -> TestServer {
     const SESSIONS: &[u8] = &[0x01, EXTENDED];
     let config = ServerConfig::new(PHYSICAL, FUNCTIONAL)
         .with_session(session(0x01))
@@ -128,6 +128,10 @@ fn server() -> TestServer {
         .with_did(DidConfig::read_only(0xF202, SESSIONS).periodic(Duration::ZERO))
         .with_security_level(level(LEVEL))
         .with_security_level(level(OTHER_LEVEL));
+    let config = match security_timeout {
+        Some(t) => config.with_security_timeout(t),
+        None => config,
+    };
 
     UdsServer::new(config, Handler, Provider, NodeAddress(u32::from(PHYSICAL)))
 }
@@ -165,7 +169,7 @@ fn unlock(s: &mut TestServer, at: Instant) {
 /// not run there. This is the behaviour before the setting existed.
 #[test]
 fn without_a_timeout_an_unlock_in_the_default_session_persists() {
-    let mut s = server();
+    let mut s = server_with(None);
     unlock(&mut s, ms(0));
 
     s.tick(ms(S3_MS * 100)).expect("tick");
@@ -178,7 +182,7 @@ fn without_a_timeout_an_unlock_in_the_default_session_persists() {
 #[test]
 fn a_security_timeout_relocks_after_idle_time() {
     const TIMEOUT_MS: u64 = 2_000;
-    let mut s = server().with_security_timeout(Duration::from_millis(TIMEOUT_MS));
+    let mut s = server_with(Some(Duration::from_millis(TIMEOUT_MS)));
     unlock(&mut s, ms(0));
 
     s.tick(ms(TIMEOUT_MS)).expect("tick");
@@ -194,7 +198,7 @@ fn a_security_timeout_relocks_after_idle_time() {
 #[test]
 fn a_request_restarts_the_security_timeout() {
     const TIMEOUT_MS: u64 = 2_000;
-    let mut s = server().with_security_timeout(Duration::from_millis(TIMEOUT_MS));
+    let mut s = server_with(Some(Duration::from_millis(TIMEOUT_MS)));
     unlock(&mut s, ms(0));
 
     send(&mut s, FUNCTIONAL, &[0x3E, 0x80], ms(TIMEOUT_MS - 1));
@@ -212,7 +216,7 @@ fn a_request_restarts_the_security_timeout() {
 #[test]
 fn an_abandoned_seed_does_not_block_the_relock() {
     const TIMEOUT_MS: u64 = 2_000;
-    let mut s = server().with_security_timeout(Duration::from_millis(TIMEOUT_MS));
+    let mut s = server_with(Some(Duration::from_millis(TIMEOUT_MS)));
     unlock(&mut s, ms(0));
 
     // A seed request for another level, whose key does not come in time.
@@ -246,7 +250,7 @@ fn an_abandoned_seed_does_not_block_the_relock() {
 #[test]
 fn a_seed_requested_while_locked_expires() {
     const TIMEOUT_MS: u64 = 2_000;
-    let mut s = server().with_security_timeout(Duration::from_millis(TIMEOUT_MS));
+    let mut s = server_with(Some(Duration::from_millis(TIMEOUT_MS)));
     send(&mut s, PHYSICAL, &[0x27, LEVEL], ms(0));
     assert_eq!(out(&mut s)[0].1.as_slice(), &[0x67, LEVEL, 0xAA]);
 
@@ -265,7 +269,7 @@ fn a_seed_requested_while_locked_expires() {
 #[test]
 fn the_relock_cancels_secured_periodic_subscriptions() {
     const TIMEOUT_MS: u64 = 1_000;
-    let mut s = server().with_security_timeout(Duration::from_millis(TIMEOUT_MS));
+    let mut s = server_with(Some(Duration::from_millis(TIMEOUT_MS)));
     unlock(&mut s, ms(0));
     send(&mut s, PHYSICAL, &[0x2A, 0x01, 0x01, 0x02], ms(0));
     assert_eq!(out(&mut s)[0].1.as_slice(), &[0x6A, 0x01]);
@@ -284,7 +288,7 @@ fn the_relock_cancels_secured_periodic_subscriptions() {
 #[test]
 fn the_security_timeout_also_applies_in_a_non_default_session() {
     const TIMEOUT_MS: u64 = 1_000;
-    let mut s = server().with_security_timeout(Duration::from_millis(TIMEOUT_MS));
+    let mut s = server_with(Some(Duration::from_millis(TIMEOUT_MS)));
     send(&mut s, PHYSICAL, &[0x10, EXTENDED], ms(0));
     let _ = out(&mut s);
     unlock(&mut s, ms(0));
@@ -301,7 +305,7 @@ fn the_security_timeout_also_applies_in_a_non_default_session() {
 #[test]
 fn the_security_timeout_does_not_fire_while_a_request_is_pending() {
     const TIMEOUT_MS: u64 = 2_000;
-    let mut s = server().with_security_timeout(Duration::from_millis(TIMEOUT_MS));
+    let mut s = server_with(Some(Duration::from_millis(TIMEOUT_MS)));
     unlock(&mut s, ms(0));
 
     send(&mut s, PHYSICAL, &[0x22, 0xF1, 0x90], ms(1));
