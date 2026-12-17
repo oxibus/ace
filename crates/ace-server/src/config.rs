@@ -333,11 +333,12 @@ impl<
     ///
     /// S3 relocks security only together with the session, and S3 does not run in the default
     /// session, so a level unlocked in the default session otherwise stays unlocked until the
-    /// next reset. With this set, [`UdsServer::tick`](crate::server::UdsServer::tick) relocks security after `timeout` without a
-    /// request, in any session; the session itself is unchanged. Every request restarts the
-    /// timer, including a functionally addressed TesterPresent; it never fires while a pending
-    /// (`0x78`) request is outstanding. A seed that is still unanswered when the timer runs out
-    /// is discarded too, and periodic subscriptions to secured DIDs end. Off by default.
+    /// next reset. With this set, [`UdsServer::tick`](crate::server::UdsServer::tick) relocks
+    /// security after `timeout` without a request, in any session; the session itself is unchanged.
+    /// Every request restarts the timer, including a functionally addressed TesterPresent; it never
+    /// fires while a pending (`0x78`) request is outstanding. A seed that is still unanswered when
+    /// the timer runs out is discarded too, and periodic subscriptions to secured DIDs end. Off by
+    /// default.
     pub fn with_security_timeout(mut self, timeout: Duration) -> Self {
         self.security_timeout = Some(timeout);
         self
