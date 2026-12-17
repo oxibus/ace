@@ -427,7 +427,7 @@ impl<const ISOTP_MAX_FRAME: usize> Segmenter<ISOTP_MAX_FRAME> {
 
                 // ISO 15765-2: a frame of up to 8 bytes has a 1-byte single frame PCI (SF_DL in the
                 // low nibble); a longer CAN FD frame needs the 2-byte escape form (SF_DL in byte 1).
-                let short_sf_max = 7usize;
+                let short_sf_max = 7usize.saturating_sub(offset);
                 let max_sf = if max_data <= 8 {
                     short_sf_max
                 } else {
