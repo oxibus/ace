@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.7.1](https://github.com/oxibus/ace/compare/ace-client-v0.7.0...ace-client-v0.7.1) - 2026-12-19
+
+### Other
+
+- use automotive_diag constants in server, client and gateway ([#43](https://github.com/oxibus/ace/pull/43))
+- compile the README examples as doctests ([#37](https://github.com/oxibus/ace/pull/37))
+
 ## [0.7.0](https://github.com/oxibus/ace/compare/ace-client-v0.6.1...ace-client-v0.7.0) - 2026-12-15
 
 ### Added
